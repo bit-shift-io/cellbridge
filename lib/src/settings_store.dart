@@ -158,7 +158,7 @@ class SettingsStore {
   /// Loads the saved configuration, or `null` when nothing is stored.
   Future<BridgeConfig?> load() async {
     final record = await backend.read();
-    if (record == null) {
+    if (record == null || !record.containsKey('privateKey')) {
       return null;
     }
     return decodeBridgeConfig(record);
@@ -175,7 +175,29 @@ class SettingsStore {
         validation.firstError ?? 'invalid bridge configuration',
       );
     }
-    await backend.write(encodeBridgeConfig(config));
+    final previous = backend is MethodChannelSettingsBackend ? null : await backend.read();
+    await backend.write({
+      ...encodeBridgeConfig(config),
+      if (previous?.containsKey('homeWifiPatterns') == true)
+        'homeWifiPatterns': previous!['homeWifiPatterns'],
+    });
+  }
+
+  Future<String> loadHomeWifiPatterns() async {
+    final target = backend;
+    if (target is MethodChannelSettingsBackend) {
+      return await target.channel.invokeMethod<String>('readHomeWifiPatterns') ?? 'spud*';
+    }
+    return (await target.read())?['homeWifiPatterns'] as String? ?? 'spud*';
+  }
+
+  Future<void> saveHomeWifiPatterns(String patterns) async {
+    final target = backend;
+    if (target is MethodChannelSettingsBackend) {
+      await target.channel.invokeMethod<void>('writeHomeWifiPatterns', patterns);
+    } else {
+      await target.write({...?await target.read(), 'homeWifiPatterns': patterns});
+    }
   }
 }
 

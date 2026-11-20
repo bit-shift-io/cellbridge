@@ -39,6 +39,11 @@ class BridgeChannel(private val activity: Activity) : MethodChannel.MethodCallHa
                 }, "CellBridge-connection-test").start()
             }
             "snapshot" -> result.success(BridgeService.lastSnapshot)
+            "wifiPermissionStatus" -> result.success(WifiAccess(activity).permissionStatus())
+            "requestWifiPermissions" -> {
+                WifiAccess.request(activity)
+                result.success(null)
+            }
             "batterySettings" -> {
                 activity.startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
                 result.success(null)

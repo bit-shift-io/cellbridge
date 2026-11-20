@@ -8,6 +8,7 @@ import java.net.URL
 
 class AndroidBridgeNetworks(
     private val cm: ConnectivityManager,
+    private val wifiGate: (Network, String?) -> String? = { _, _ -> "Wi-Fi name unavailable; allow home Wi-Fi detection" },
     private val testOverrideEnabled: () -> Boolean = { false },
 ) : BridgeNetworks {
     private val binder = NetworkBinder(cm)
@@ -19,11 +20,17 @@ class AndroidBridgeNetworks(
         binder.start()
     }
     override fun current(): NetworkSelection? {
+        if (wifiWaitingReason() != null) return null
         val wifi = binder.wifiNetwork() ?: return null
         val cellular = binder.cellularNetwork()
             ?: return if (testOverrideEnabled()) NetworkSelection(wifi, wifi, testOverride = true) else null
         return NetworkSelection(cellular, wifi)
     }
+    override fun wifiWaitingReason(): String? {
+        val wifi = binder.wifiNetwork() ?: return "Waiting for home Wi-Fi"
+        return wifiGate(wifi, binder.wifiSsid(wifi))
+    }
+    override fun setCellularNeeded(needed: Boolean) = binder.setCellularNeeded(needed)
     override fun bindCellular(network: Network): Boolean {
         val caps = cm.getNetworkCapabilities(network) ?: return false
         if (testOverrideEnabled() && network == binder.wifiNetwork() &&

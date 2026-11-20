@@ -59,6 +59,10 @@ class _DiagnosticsScreenState extends State<DiagnosticsScreen> {
         if (_control != null)
           SelectableText('Direct cellular control: $_control'),
         TextButton(
+          onPressed: widget.api.requestWifiPermissions,
+          child: const Text('Allow home Wi-Fi detection'),
+        ),
+        TextButton(
           onPressed: widget.api.batterySettings,
           child: const Text('Battery optimisation settings'),
         ),

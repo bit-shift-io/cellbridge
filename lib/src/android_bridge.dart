@@ -90,6 +90,8 @@ class AndroidBridgeApi extends ChangeNotifier
       'No response';
   Future<void> batterySettings() =>
       channel.invokeMethod<void>('batterySettings');
+  Future<void> requestWifiPermissions() =>
+      channel.invokeMethod<void>('requestWifiPermissions');
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {

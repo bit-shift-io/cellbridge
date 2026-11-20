@@ -135,6 +135,9 @@ class _CellBridgeAppState extends State<CellBridgeApp> {
         builder: (_) => ConfigScreen(
           store: store,
           initialConfig: _config,
+          requestWifiPermissions: bridge.bridgeApi is AndroidBridgeApi
+              ? (bridge.bridgeApi as AndroidBridgeApi).requestWifiPermissions
+              : null,
           setupRouter: defaultTargetPlatform == TargetPlatform.android
               ? (context, privateKey) => Navigator.of(context).push<bridge.BridgeConfig>(
                   MaterialPageRoute(builder: (_) => RouterSetupScreen(

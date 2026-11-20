@@ -25,6 +25,7 @@ class ConfigScreen extends StatefulWidget {
     this.testConnection,
     this.scanSetupQr,
     this.setupRouter,
+    this.requestWifiPermissions,
   });
 
   /// Where a validated configuration is written.
@@ -52,6 +53,7 @@ class ConfigScreen extends StatefulWidget {
 
   /// Opens phone-driven setup; returned settings have already been saved.
   final Future<BridgeConfig?> Function(BuildContext context, String? privateKey)? setupRouter;
+  final Future<void> Function()? requestWifiPermissions;
 
   @override
   State<ConfigScreen> createState() => _ConfigScreenState();
@@ -66,6 +68,8 @@ class _ConfigScreenState extends State<ConfigScreen> {
   late final TextEditingController _presharedKey;
   late final TextEditingController _endpoint;
   late final TextEditingController _mtu;
+  final _homeWifi = TextEditingController();
+  bool _homeWifiLoaded = false;
 
   /// Read-only display of the key derived from [_privateKey].
   late final TextEditingController _publicKey;
@@ -297,6 +301,7 @@ class _ConfigScreenState extends State<ConfigScreen> {
     _endpoint = TextEditingController(text: config?.endpoint ?? '');
     _mtu = TextEditingController(text: config == null ? '' : '${config.mtu}');
     _publicKey = TextEditingController();
+    unawaited(_loadHomeWifi());
     for (final field in [
       _privateKey,
       _address,
@@ -327,7 +332,24 @@ class _ConfigScreenState extends State<ConfigScreen> {
     _endpoint.dispose();
     _mtu.dispose();
     _publicKey.dispose();
+    _homeWifi.dispose();
     super.dispose();
+  }
+
+  Future<void> _loadHomeWifi() async {
+    try {
+      final patterns = await widget.store.loadHomeWifiPatterns();
+      if (mounted) {
+        setState(() {
+          _homeWifi.text = patterns;
+          _homeWifiLoaded = true;
+        });
+      }
+    } catch (_) {
+      if (mounted) {
+        _showMessage('Could not load home Wi-Fi names. Reopen configuration to retry.');
+      }
+    }
   }
 
   /// Debounced derivation while the user types or pastes a private key.
@@ -441,7 +463,7 @@ class _ConfigScreenState extends State<ConfigScreen> {
   }
 
   Future<void> _save() async {
-    if (_formBusy) return;
+    if (_formBusy || !_homeWifiLoaded) return;
     // Refuse to reconfigure a running tunnel. (The alternative would be to stop
     // the bridge first; refusing keeps the user in control of their session.)
     if (widget.bridgeRunning()) {
@@ -473,6 +495,7 @@ class _ConfigScreenState extends State<ConfigScreen> {
       await _derivePublicKey(config.privateKey);
       if (!mounted) return;
       await widget.store.save(config);
+      await widget.store.saveHomeWifiPatterns(_homeWifi.text);
       if (!mounted) {
         return;
       }
@@ -510,6 +533,26 @@ class _ConfigScreenState extends State<ConfigScreen> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
+              TextFormField(
+                key: const Key('config-home-wifi'),
+                controller: _homeWifi,
+                enabled: _homeWifiLoaded,
+                autocorrect: false,
+                decoration: const InputDecoration(
+                  labelText: 'Home Wi-Fi names',
+                  helperText: 'Comma-separated names; * matches any characters.\nExample: spud*, cabin. Blank allows no networks.',
+                  helperMaxLines: 3,
+                ),
+              ),
+              const SizedBox(height: 8),
+              if (widget.requestWifiPermissions != null) ...[
+                const Text('Android requires location permission and Location enabled to read Wi-Fi names. Choose precise location and “Allow all the time” for automatic reconnection. No GPS tracking.'),
+                TextButton(
+                  key: const Key('config-wifi-permissions'),
+                  onPressed: widget.requestWifiPermissions,
+                  child: const Text('Allow home Wi-Fi detection'),
+                ),
+              ],
               if (widget.setupRouter != null) ...[
                 FilledButton.icon(key: const Key('config-setup-router'),
                   onPressed: _formBusy || _testing ? null : _setupRouter,
@@ -661,7 +704,7 @@ class _ConfigScreenState extends State<ConfigScreen> {
               const SizedBox(width: 12),
               FilledButton(
                 key: const Key('config-save'),
-                onPressed: _formBusy ? null : _save,
+                onPressed: _formBusy || !_homeWifiLoaded ? null : _save,
                 child: const Text('Save'),
               ),
             ],

@@ -156,10 +156,23 @@ internal fun openEncryptedPreferences(context: Context): SharedPreferences {
  * can escape through an error. Logging is limited to the method name and
  * success/failure — the map is never logged, at any level.
  */
-class ConfigStoreHandler(private val store: ConfigStore) : MethodChannel.MethodCallHandler {
+class ConfigStoreHandler(
+    private val store: ConfigStore,
+    private val homeWifi: HomeWifiStore? = null,
+) : MethodChannel.MethodCallHandler {
 
     override fun onMethodCall(call: MethodCall, result: MethodChannel.Result) {
         when (call.method) {
+            "readHomeWifiPatterns" -> result.success(homeWifi?.patterns ?: "spud*")
+            "writeHomeWifiPatterns" -> {
+                val value = call.arguments
+                if (value !is String || homeWifi == null) {
+                    result.error(ERROR_INVALID_CONFIG, "Home Wi-Fi names must be text", null)
+                } else try {
+                    homeWifi.patterns = value
+                    result.success(null)
+                } catch (e: RuntimeException) { fail(result, "writeHomeWifiPatterns", e) }
+            }
             "read" ->
                 try {
                     result.success(store.read())

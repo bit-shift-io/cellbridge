@@ -4,6 +4,10 @@ import android.app.*
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.BroadcastReceiver
+import android.content.IntentFilter
+import android.location.LocationManager
+import android.net.wifi.WifiManager
 import android.net.ConnectivityManager
 import android.os.*
 import android.service.quicksettings.TileService
@@ -14,10 +18,20 @@ import java.math.RoundingMode
 
 /**
  * The ongoing notification's title is the connection status itself, so the
- * shade reads "Connected" or "Disconnected" rather than the app name.
+ * shade shows connection status and the faster direction's speed on one line.
+ * Ties show Down: download is the useful activity signal for most sessions.
  */
-internal fun notificationTitle(status: String): String =
-    if (status == "connected") "Connected" else "Disconnected"
+internal fun notificationTitle(
+    status: String,
+    rxBytesPerSec: String = "0",
+    txBytesPerSec: String = "0",
+): String {
+    if (status != "connected") return "Disconnected"
+    val down = rxBytesPerSec.toBigDecimalOrNull() ?: BigDecimal.ZERO
+    val up = txBytesPerSec.toBigDecimalOrNull() ?: BigDecimal.ZERO
+    val (rate, direction) = if (up > down) up to "Up" else down to "Down"
+    return "Connected: ${formatMbps(rate.toPlainString())} Mb/s $direction"
+}
 
 /** Rates are computed in Rust; this layer only formats decimal Mbps. */
 internal fun formatMbps(raw: String): String {
@@ -28,10 +42,9 @@ internal fun formatMbps(raw: String): String {
 }
 
 internal fun notificationSubtitle(snapshot: JSONObject?): String? {
-    if (snapshot?.optString("state") != "connected") return null
-    val down = formatMbps(snapshot.optString("rxBytesPerSec", "0"))
-    val up = formatMbps(snapshot.optString("txBytesPerSec", "0"))
-    return "$down-$up"
+    if (snapshot?.optString("state") != "connected")
+        return snapshot?.optString("error")?.takeUnless { it.isEmpty() || it == "null" }
+    return null
 }
 
 /** Native service owns networking. No Flutter engine is created here. */
@@ -42,6 +55,10 @@ class BridgeService : Service() {
     private var wakeLock: PowerManager.WakeLock? = null
     private var lastWakeRenewal = 0L
     private var destroyed = false
+    private val publication = BridgePublication()
+    private val wifiChanges = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) { refreshNetworks() }
+    }
 
     override fun onCreate() {
         super.onCreate()
@@ -50,6 +67,11 @@ class BridgeService : Service() {
         startForeground(NOTIFICATION, notification(null))
         thread = HandlerThread("CellBridge-service").also { it.start() }
         worker = Handler(thread.looper)
+        val filter = IntentFilter(LocationManager.MODE_CHANGED_ACTION).apply {
+            addAction(WifiManager.NETWORK_STATE_CHANGED_ACTION)
+        }
+        if (Build.VERSION.SDK_INT >= 33) registerReceiver(wifiChanges, filter, RECEIVER_NOT_EXPORTED)
+        else @Suppress("DEPRECATION") registerReceiver(wifiChanges, filter)
         synchronized(serviceStateLock) { instance = this }
         worker.post(tick)
     }
@@ -58,7 +80,6 @@ class BridgeService : Service() {
         override fun run() {
             if (destroyed) return
             try {
-                controller?.refresh()
                 publish()
             } catch (_: Exception) { fail("Native bridge recovery failed") }
             worker.postDelayed(this, 1000)
@@ -86,12 +107,25 @@ class BridgeService : Service() {
                     }
                     else -> {
                         if (controller == null) {
-                            val network = AndroidBridgeNetworks(getSystemService(ConnectivityManager::class.java)) {
+                            val access = WifiAccess(applicationContext)
+                            val homeWifi = HomeWifiStore(applicationContext)
+                            val network = AndroidBridgeNetworks(getSystemService(ConnectivityManager::class.java),
+                                wifiGate = { wifi, ssid ->
+                                    access.waitingReason(
+                                        access.ssid(wifi, ssid),
+                                        homeWifi.patterns)
+                                }) {
                                 EgressTestOverride.enabled(dev.cellbridge.cellbridge.BuildConfig.DEBUG, contentResolver)
                             }
-                            controller = BridgeController(network, NativeBridge()) { action -> worker.post(action) }
+                            controller = BridgeController(network, NativeBridge()) { action ->
+                                worker.post {
+                                    if (!destroyed) try { action(); publish() }
+                                    catch (_: Exception) { fail("Could not refresh home Wi-Fi") }
+                                }
+                            }
                         }
                         controller!!.startFromStore(EncryptedConfigStore(applicationContext))
+                        controller!!.refresh()
                         publish()
                     }
                 }
@@ -122,8 +156,9 @@ class BridgeService : Service() {
                 lastWakeRenewal = now
             }
         } else if (!connected) releaseWakeLock()
-        getSystemService(NotificationManager::class.java).notify(NOTIFICATION, notification(snapshot))
-        notifyTile()
+        if (publication.notificationChanged(snapshot, SystemClock.elapsedRealtime()))
+            getSystemService(NotificationManager::class.java).notify(NOTIFICATION, notification(snapshot))
+        if (publication.tileChanged(snapshot)) notifyTile()
     }
 
     private fun notifyTile() {
@@ -134,12 +169,15 @@ class BridgeService : Service() {
     }
 
     private fun fail(message: String) {
+        releaseWakeLock()
         controller?.reportStartupFailure(message)
         synchronized(serviceStateLock) {
             if (instance === this) lastSnapshot = JSONObject(idleSnapshot()).put("state", "error").put("error", message).toString()
         }
-        getSystemService(NotificationManager::class.java).notify(NOTIFICATION, notification(JSONObject(lastSnapshot)))
-        notifyTile()
+        val snapshot = JSONObject(lastSnapshot)
+        if (publication.notificationChanged(snapshot, SystemClock.elapsedRealtime()))
+            getSystemService(NotificationManager::class.java).notify(NOTIFICATION, notification(snapshot))
+        if (publication.tileChanged(snapshot)) notifyTile()
         android.util.Log.e("CellBridge", message)
     }
 
@@ -153,11 +191,16 @@ class BridgeService : Service() {
         notificationSubtitle(snapshot)?.let { builder.setContentText(it) }
         return builder
             .setSmallIcon(R.drawable.ic_cellbridge_notification)
-            .setContentTitle(notificationTitle(snapshot?.optString("state") ?: "idle")).setOngoing(true)
+            .setContentTitle(notificationTitle(
+                snapshot?.optString("state") ?: "idle",
+                snapshot?.optString("rxBytesPerSec", "0") ?: "0",
+                snapshot?.optString("txBytesPerSec", "0") ?: "0",
+            )).setOngoing(true)
             .setContentIntent(open).addAction(Notification.Action.Builder(null, "Disconnect", stop).build()).build()
     }
 
     override fun onDestroy() {
+        unregisterReceiver(wifiChanges)
         synchronized(serviceStateLock) { if (instance === this) instance = null }
         worker.post {
             destroyed = true
@@ -175,6 +218,13 @@ class BridgeService : Service() {
     }
     override fun onBind(intent: Intent?): IBinder? = null
 
+    private fun refreshNetworks() {
+        worker.post {
+            if (!destroyed) try { controller?.refresh(); publish() }
+            catch (_: Exception) { fail("Could not refresh home Wi-Fi") }
+        }
+    }
+
     companion object {
         const val START = "dev.cellbridge.START"
         const val STOP = "dev.cellbridge.STOP"
@@ -191,6 +241,7 @@ class BridgeService : Service() {
             val intent = Intent(context, BridgeService::class.java).setAction(START)
             if (Build.VERSION.SDK_INT >= 26) context.startForegroundService(intent) else context.startService(intent)
         }
+        fun refreshIfRunning() { instance?.refreshNetworks() }
         fun command(context: Context, action: String, reply: ResultReceiver) {
             if (action == STOP && instance == null) {
                 reply.send(0, Bundle().apply { putString("snapshot", lastSnapshot) }); return

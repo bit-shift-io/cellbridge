@@ -15,6 +15,8 @@ interface BridgeNetworks {
     fun unbind()
     fun stop()
     fun cellularControl(network: Network): String
+    fun wifiWaitingReason(): String? = null
+    fun setCellularNeeded(needed: Boolean) {}
 }
 
 /** All methods run on the service's single worker, never an Activity thread. */
@@ -67,6 +69,15 @@ class BridgeController(
 
     fun refresh(): Unit = synchronized(ownershipLock) {
         if (!requested || owner !== this) return
+        val waiting = networks.wifiWaitingReason()
+        if (waiting != null) {
+            releaseSession()
+            networks.setCellularNeeded(false)
+            error = waiting
+            event(waiting)
+            return
+        }
+        networks.setCellularNeeded(true)
         val next = networks.current()
         if (next == selected && running) return
         releaseSession()
@@ -117,6 +128,7 @@ class BridgeController(
             owner = null
         }
         networks.stop()
+        networks.setCellularNeeded(false)
         error = null
     }
 

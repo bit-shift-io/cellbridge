@@ -62,6 +62,51 @@ class _MemoryBackend implements SettingsBackend {
 SettingsStore _storeOn(_MemoryBackend backend) =>
     SettingsStore(backend: backend);
 
+// Removing policy persistence or replacing the full record must break these.
+void _homeWifiTests() {
+  testWidgets('home Wi-Fi permission action is explicit and explains name access', (tester) async {
+    var requests = 0;
+    await tester.pumpWidget(MaterialApp(home: ConfigScreen(
+      store: _storeOn(_MemoryBackend()),
+      bridgeRunning: () => false,
+      requestWifiPermissions: () async { requests++; },
+    )));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Android requires location'), findsOneWidget);
+    await tester.tap(find.byKey(const Key('config-wifi-permissions')));
+    expect(requests, 1);
+  });
+  test('home patterns default only when absent and survive config saves', () async {
+    final backend = _MemoryBackend();
+    final store = _storeOn(backend);
+    expect(await store.loadHomeWifiPatterns(), 'spud*');
+    await store.saveHomeWifiPatterns('');
+    expect(await store.loadHomeWifiPatterns(), '');
+    expect(await store.load(), isNull);
+    await store.save(_config);
+    expect(await store.loadHomeWifiPatterns(), '');
+    expect((await store.load())!.privateKey, _privateKey);
+    await store.saveHomeWifiPatterns('spud*, cabin');
+    expect((await store.load())!.privateKey, _privateKey);
+    expect(await store.loadHomeWifiPatterns(), 'spud*, cabin');
+  });
+  testWidgets('configuration loads and saves editable home Wi-Fi patterns', (tester) async {
+    final backend = _MemoryBackend();
+    final store = _storeOn(backend);
+    await store.save(_config);
+    await store.saveHomeWifiPatterns('spud*, cabin');
+    await _pumpScreen(tester, store: store, initialConfig: _config);
+    final field = find.byKey(const Key('config-home-wifi'));
+    expect(find.text('spud*, cabin'), findsOneWidget);
+    await tester.enterText(field, 'spud*');
+    await tester.testTextInput.receiveAction(TextInputAction.done);
+    await tester.pump();
+    await tester.tap(find.byKey(const Key('config-save')));
+    await tester.pumpAndSettle();
+    expect(await store.loadHomeWifiPatterns(), 'spud*');
+  });
+}
+
 /// Stand-in for the Rust key functions.
 class _FakeKeyApi implements KeyApi {
   _FakeKeyApi({
@@ -120,6 +165,7 @@ Future<void> _pumpScreen(
       ),
     ),
   );
+  await tester.pump();
 }
 
 String _field(WidgetTester tester, String key) =>
@@ -146,6 +192,7 @@ Future<void> _scan(WidgetTester tester) async {
 }
 
 void main() {
+  _homeWifiTests();
   testWidgets('editing during a connection test discards its stale success', (
     tester,
   ) async {

@@ -48,11 +48,92 @@ import org.robolectric.shadows.ShadowNetworkInfo
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
 class NetworkBinderTest {
+    @Test fun delayed_callback_capabilities_admit_a_network_even_if_synchronous_query_is_null() {
+        binder.start()
+        val arriving = ShadowNetwork.newInstance(777)
+        binder.onAvailable(arriving)
+        val caps = ShadowNetworkCapabilities.newInstance().apply {
+            shadowOf(this).addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
+        }
+        binder.onLost(wifi)
+        binder.onCapabilitiesChanged(arriving, caps)
+        assertSame(arriving, binder.wifiNetwork())
+    }
+
+    @Test fun old_callback_cannot_repopulate_cache_or_deliver_changes_after_restart() {
+        binder.start()
+        val old = shadowOf(cm).networkCallbacks.single()
+        binder.stop()
+        binder.start()
+        binder.onLost(wifi)
+        val recorder = Recorder()
+        binder.events = recorder
+        old.onAvailable(wifi)
+        old.onCapabilitiesChanged(wifi, cm.getNetworkCapabilities(wifi)!!)
+        old.onLost(cellular)
+        assertNull(binder.wifiNetwork())
+        assertSame(cellular, binder.cellularNetwork())
+        assertTrue(recorder.calls.isEmpty())
+        assertEquals(1, shadowOf(cm).networkCallbacks.size)
+    }
+
+    @Test fun same_network_home_public_unknown_home_updates_its_own_ssid() {
+        binder.start()
+        binder.onAvailable(wifi)
+        for (name in listOf("spud_5", "public", "<unknown ssid>", "spud_2")) {
+            val info = org.robolectric.shadows.ShadowWifiInfo.newInstance()
+            shadowOf(info).setSSID(name)
+            val caps = ShadowNetworkCapabilities.newInstance()
+            shadowOf(caps).addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
+            shadowOf(caps).setTransportInfo(info)
+            binder.onCapabilitiesChanged(wifi, caps)
+            assertEquals(name, HomeWifiPolicy.normalizeSsid(binder.wifiSsid(wifi)) ?: "<unknown ssid>")
+            assertEquals(name.startsWith("spud"), HomeWifiPolicy.matches("spud*", binder.wifiSsid(wifi)))
+        }
+    }
+    @Test fun public_or_unreadable_wifi_blocks_selection_and_never_holds_cellular() {
+        var reason: String? = "Waiting for home Wi-Fi"
+        val networks = AndroidBridgeNetworks(cm, wifiGate = { _, _ -> reason })
+        networks.start {}
+        try {
+            assertNull(networks.current())
+            assertEquals("Waiting for home Wi-Fi", networks.wifiWaitingReason())
+            assertEquals(1, shadowOf(cm).networkCallbacks.size)
+            reason = "Wi-Fi name unavailable"
+            assertNull(networks.current())
+            reason = null
+            assertNotNull(networks.current())
+        } finally { networks.stop() }
+        assertEquals(0, shadowOf(cm).networkCallbacks.size)
+    }
+    @Test fun passive_start_does_not_keep_cellular_and_keeper_is_explicit_and_released() {
+        binder.start()
+        assertEquals(1, shadowOf(cm).networkCallbacks.size)
+        binder.setCellularNeeded(true)
+        assertEquals(2, shadowOf(cm).networkCallbacks.size)
+        binder.setCellularNeeded(true)
+        assertEquals(2, shadowOf(cm).networkCallbacks.size)
+        binder.setCellularNeeded(false)
+        assertEquals(1, shadowOf(cm).networkCallbacks.size)
+        binder.stop()
+        assertEquals(0, shadowOf(cm).networkCallbacks.size)
+    }
+
+    @Test fun capabilities_change_notifies_wifi_and_cached_loss_removes_selection() {
+        binder.start()
+        binder.onAvailable(wifi)
+        val recorder = Recorder()
+        binder.events = recorder
+        binder.onCapabilitiesChanged(wifi, cm.getNetworkCapabilities(wifi)!!)
+        assertEquals(listOf("wifi up"), recorder.calls)
+        binder.onLost(wifi)
+        assertNull(binder.wifiNetwork())
+    }
 
     @Test fun debug_override_allows_wifi_only_without_process_binding_and_recovers_when_disabled() {
         shadowOf(cm).removeNetwork(cellular)
         var enabled = true
-        val networks = AndroidBridgeNetworks(cm) { enabled }
+        val networks = AndroidBridgeNetworks(cm, wifiGate = { _, _ -> null }) { enabled }
         val selection = networks.current()!!
         assertTrue(selection.testOverride)
         assertSame(wifi, selection.wifi)
@@ -64,7 +145,7 @@ class NetworkBinderTest {
     }
 
     @Test fun debug_override_never_replaces_available_cellular() {
-        val networks = AndroidBridgeNetworks(cm) { true }
+        val networks = AndroidBridgeNetworks(cm, wifiGate = { _, _ -> null }) { true }
         val selection = networks.current()!!
         assertFalse(selection.testOverride)
         assertSame(cellular, selection.cellular)

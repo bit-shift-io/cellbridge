@@ -3,6 +3,8 @@ package dev.cellbridge.cellbridge
 import dev.cellbridge.ConfigStoreHandler
 import dev.cellbridge.EncryptedConfigStore
 import dev.cellbridge.SETTINGS_CHANNEL
+import dev.cellbridge.HomeWifiStore
+import dev.cellbridge.BridgeService
 import dev.cellbridge.BRIDGE_CHANNEL
 import dev.cellbridge.BridgeChannel
 import dev.cellbridge.RouterSetupChannel
@@ -29,7 +31,7 @@ class MainActivity : FlutterActivity() {
 
         val store = EncryptedConfigStore(applicationContext)
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, SETTINGS_CHANNEL)
-            .setMethodCallHandler(ConfigStoreHandler(store))
+            .setMethodCallHandler(ConfigStoreHandler(store, HomeWifiStore(applicationContext)))
         routerSetup = RouterSetupChannel(applicationContext)
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, ROUTER_SETUP_CHANNEL)
             .setMethodCallHandler(routerSetup)
@@ -39,5 +41,15 @@ class MainActivity : FlutterActivity() {
         routerSetup?.close()
         routerSetup = null
         super.onDestroy()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        BridgeService.refreshIfRunning()
+    }
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        BridgeService.refreshIfRunning()
     }
 }

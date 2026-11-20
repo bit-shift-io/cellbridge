@@ -82,17 +82,35 @@ class NetworkBinder(
      * decided by the transport captured while the network was alive.
      */
     private val transportsByNetwork = HashMap<Network, Set<Int>>()
+    private val capabilitiesByNetwork = HashMap<Network, NetworkCapabilities>()
+    private val availableNetworks = HashSet<Network>()
+    private var generation = 0L
 
     /** Bridges the framework callback to the transport-aware `onAvailable`/`onLost`. */
-    private val callback = object : ConnectivityManager.NetworkCallback() {
-        override fun onAvailable(network: Network) = this@NetworkBinder.onAvailable(network)
+    private var callback: ConnectivityManager.NetworkCallback? = null
 
-        override fun onLost(network: Network) = this@NetworkBinder.onLost(network)
+    private fun newCallback(epoch: Long): ConnectivityManager.NetworkCallback =
+        if (Build.VERSION.SDK_INT >= 31) observingCallback(epoch) else object : ConnectivityManager.NetworkCallback() {
+        override fun onAvailable(network: Network) = deliver(epoch) { availableNetworks.add(network); Unit }
+        override fun onLost(network: Network) = deliver(epoch) { this@NetworkBinder.onLost(network) }
+        override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) =
+            deliver(epoch) { this@NetworkBinder.onCapabilitiesChanged(network, capabilities) }
+    }
+
+    private fun observingCallback(epoch: Long) = object : ConnectivityManager.NetworkCallback(
+        ConnectivityManager.NetworkCallback.FLAG_INCLUDE_LOCATION_INFO
+    ) {
+        override fun onAvailable(network: Network) = deliver(epoch) { availableNetworks.add(network); Unit }
+        override fun onLost(network: Network) = deliver(epoch) { this@NetworkBinder.onLost(network) }
 
         override fun onCapabilitiesChanged(
             network: Network,
             capabilities: NetworkCapabilities,
-        ) = this@NetworkBinder.onCapabilitiesChanged(network, capabilities)
+        ) = deliver(epoch) { this@NetworkBinder.onCapabilitiesChanged(network, capabilities) }
+    }
+
+    @Synchronized private fun deliver(epoch: Long, action: () -> Unit) {
+        if (started && generation == epoch) action()
     }
 
     /**
@@ -126,6 +144,7 @@ class NetworkBinder(
      */
     @Volatile
     private var started = false
+    private var keepingCellular = false
 
     /**
      * The DatagramSockets whose descriptor was handed to native code and that
@@ -141,31 +160,61 @@ class NetworkBinder(
      *
      * Must be paired with [stop]; Task 10's service drives both.
      */
-    fun start() {
+    @Suppress("DEPRECATION")
+    @Synchronized fun start() {
         if (started) {
             return
         }
-        cm.requestNetwork(cellularRequest, cellularKeeper)
-        try {
-            cm.registerNetworkCallback(observedRequest, callback)
-        } catch (e: RuntimeException) {
-            // The cellular request landed but observation did not start: release
-            // the keeper so a retry cannot leak it. `started` stays false, so a
-            // retry runs the whole sequence again.
-            cm.unregisterNetworkCallback(cellularKeeper)
-            throw e
+        // Seed once; after registration the callback owns the cache. No periodic
+        // getAllNetworks IPC while the phone is away.
+        transportsByNetwork.clear()
+        capabilitiesByNetwork.clear()
+        availableNetworks.clear()
+        for (network in cm.allNetworks) {
+            availableNetworks.add(network)
+            val caps = cm.getNetworkCapabilities(network) ?: continue
+            transportsByNetwork[network] = transportsIn(caps)
+            capabilitiesByNetwork[network] = caps
         }
+        val next = newCallback(++generation)
+        callback = next
         started = true
+        try { cm.registerNetworkCallback(observedRequest, next) }
+        catch (failure: RuntimeException) {
+            started = false
+            callback = null
+            availableNetworks.clear()
+            capabilitiesByNetwork.clear()
+            transportsByNetwork.clear()
+            throw failure
+        }
     }
 
+    @Synchronized fun setCellularNeeded(needed: Boolean) {
+        if (needed == keepingCellular) return
+        if (needed) cm.requestNetwork(cellularRequest, cellularKeeper)
+        else cm.unregisterNetworkCallback(cellularKeeper)
+        keepingCellular = needed
+    }
+
+    @Synchronized fun wifiSsid(network: Network): String? =
+        if (Build.VERSION.SDK_INT >= 29)
+            (capabilitiesByNetwork[network]?.transportInfo as? android.net.wifi.WifiInfo)?.ssid
+        else null
+
     /** Stop observing and release the cellular request. Idempotent. */
-    fun stop() {
+    @Synchronized fun stop() {
+        setCellularNeeded(false)
         if (!started) {
             return
         }
-        cm.unregisterNetworkCallback(callback)
-        cm.unregisterNetworkCallback(cellularKeeper)
         started = false
+        generation++
+        callback?.let { cm.unregisterNetworkCallback(it) }
+        callback = null
+        transportsByNetwork.clear()
+        capabilitiesByNetwork.clear()
+        availableNetworks.clear()
     }
 
     /**
@@ -234,12 +283,14 @@ class NetworkBinder(
     }
 
     /** A network of one of our transports came up; reports it, ignoring the rest. */
-    fun onAvailable(network: Network) {
+    @Synchronized fun onAvailable(network: Network) {
+        availableNetworks.add(network)
         // Capture the transport now, while the network is still alive; `onLost`
         // cannot re-query it later.
         val capabilities = cm.getNetworkCapabilities(network) ?: return
         val transports = transportsIn(capabilities)
         transportsByNetwork[network] = transports
+        capabilitiesByNetwork[network] = capabilities
         report(transports, up = true)
     }
 
@@ -250,9 +301,11 @@ class NetworkBinder(
      * network. A network we never saw available (and so have no reason to report
      * on) is ignored.
      */
-    fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) {
-        if (transportsByNetwork.containsKey(network)) {
+    @Synchronized fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) {
+        if (network in availableNetworks) {
             transportsByNetwork[network] = transportsIn(capabilities)
+            capabilitiesByNetwork[network] = capabilities
+            report(transportsIn(capabilities), up = true)
         }
     }
 
@@ -265,8 +318,10 @@ class NetworkBinder(
      * used, then pruned. Identity is the correlation key here, not a way to
      * identify the transport — that still comes from the recorded capabilities.
      */
-    fun onLost(network: Network) {
+    @Synchronized fun onLost(network: Network) {
+        availableNetworks.remove(network)
         val transports = transportsByNetwork.remove(network) ?: return
+        capabilitiesByNetwork.remove(network)
         report(transports, up = false)
     }
 
@@ -277,9 +332,9 @@ class NetworkBinder(
      * for enumerating every network, so the deprecation is suppressed here.
      */
     @Suppress("DEPRECATION")
-    private fun networkUsing(transport: Int): Network? =
-        cm.allNetworks.firstOrNull { network ->
-            val caps = cm.getNetworkCapabilities(network)
+    @Synchronized private fun networkUsing(transport: Int): Network? =
+        (if (started) capabilitiesByNetwork.keys else cm.allNetworks.toList()).firstOrNull { network ->
+            val caps = if (started) capabilitiesByNetwork[network] else cm.getNetworkCapabilities(network)
             caps?.hasTransport(transport) == true && !caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN) &&
                 (transport != NetworkCapabilities.TRANSPORT_CELLULAR || caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET))
         }
