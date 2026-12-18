@@ -56,6 +56,7 @@ class BridgeService : Service() {
     private var lastWakeRenewal = 0L
     private var destroyed = false
     private val publication = BridgePublication()
+    private val perfLog = PerfLog()
     private val wifiChanges = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) { refreshNetworks() }
     }
@@ -159,6 +160,7 @@ class BridgeService : Service() {
         if (publication.notificationChanged(snapshot, SystemClock.elapsedRealtime()))
             getSystemService(NotificationManager::class.java).notify(NOTIFICATION, notification(snapshot))
         if (publication.tileChanged(snapshot)) notifyTile()
+        perfLog.due(snapshot, SystemClock.elapsedRealtime())?.let { android.util.Log.i(PerfLog.TAG, it) }
     }
 
     private fun notifyTile() {

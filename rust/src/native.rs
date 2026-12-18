@@ -81,7 +81,8 @@ pub fn snapshot_json() -> String {
         "error": status.error,
         "txBytes": stats.tx_bytes.to_string(), "rxBytes": stats.rx_bytes.to_string(),
         "txBytesPerSec": stats.tx_bytes_per_sec.to_string(), "rxBytesPerSec": stats.rx_bytes_per_sec.to_string(),
-        "activeFlows": stats.active_flows.to_string(), "diagnostics": crate::diagnostics::snapshot()
+        "activeFlows": stats.active_flows.to_string(), "diagnostics": crate::diagnostics::snapshot(),
+        "perf": crate::perf::perf().to_json()
     })
     .to_string()
 }

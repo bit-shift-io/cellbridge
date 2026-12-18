@@ -31,3 +31,29 @@ internal class BridgePublication {
         return true
     }
 }
+
+/**
+ * Decides when the native `perf` counters go to logcat.
+ *
+ * While connected, one line every [intervalMs] under the `CellBridgePerf` tag,
+ * read with `adb logcat -s CellBridgePerf`. The counters are cumulative since
+ * the bridge started, so a reader diffs consecutive lines for rates. Idle or
+ * failed bridges log nothing, keeping the log quiet when there is no traffic.
+ */
+internal class PerfLog(private val intervalMs: Long = 10_000) {
+    private var last: Long? = null
+
+    /** The line to log now, or `null` if none is due. */
+    fun due(snapshot: JSONObject, now: Long): String? {
+        if (snapshot.optString("state") != "connected") return null
+        val perf = snapshot.optJSONObject("perf") ?: return null
+        val previous = last
+        if (previous != null && now - previous < intervalMs) return null
+        last = now
+        return perf.toString()
+    }
+
+    companion object {
+        const val TAG = "CellBridgePerf"
+    }
+}

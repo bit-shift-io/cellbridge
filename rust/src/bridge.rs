@@ -36,6 +36,7 @@ use tokio::task::JoinHandle;
 
 use crate::config::BridgeConfig;
 use crate::gateway::{Gateway, GatewayEvent, Routed};
+use crate::perf::{self, Direction, SeqTracker, perf};
 use crate::stats::{BridgeMonitor, BridgeState, BridgeStatus, LinkEvent, Stats, StatsCounters};
 use crate::tcp::{IoOp, TcpSpliceEngine};
 use crate::tunnel::{Tunnel, TunnelOutput};
@@ -76,6 +77,14 @@ const HANDSHAKE_RETRY_INTERVAL: Duration = Duration::from_secs(2);
 /// pump instead of one per packet. Bounded so a flood cannot starve the timers
 /// or the UDP replies.
 const TUNNEL_RECV_BATCH: usize = 64;
+
+/// Receive and send buffer requested for the WireGuard socket.
+///
+/// Android's defaults (about 1.25 MB receive, 320 KB send) overflowed in
+/// bursts at ~40 Mb/s while the loop was busy, dropping tunnel packets that TCP
+/// then had to recover. The kernel caps the request at `rmem_max`/`wmem_max`
+/// (8 MiB on a Pixel 8); what it grants is recorded in the perf counters.
+const WG_SOCKET_BUFFER: usize = 8 * 1024 * 1024;
 
 /// Idle time after which a forwarded UDP flow's socket is released.
 ///
@@ -206,6 +215,14 @@ pub async fn start(cfg: BridgeConfig, wg_socket_fd: Option<i32>) -> Result<(), S
         None => bind_tunnel_socket(endpoint)
             .map_err(|err| format!("cannot bind the WireGuard socket: {err}"))?,
     };
+    perf().reset();
+    let (rcvbuf, sndbuf) = enlarge_socket_buffers(&std_socket, WG_SOCKET_BUFFER);
+    perf().wg_rcvbuf.store(rcvbuf as u64, Ordering::Relaxed);
+    perf().wg_sndbuf.store(sndbuf as u64, Ordering::Relaxed);
+    crate::diagnostics::record(
+        "bridge",
+        &format!("Wi-Fi socket buffers: receive {rcvbuf} B, send {sndbuf} B"),
+    );
     let tunnel_socket = UdpSocket::from_std(std_socket)
         .map_err(|err| format!("cannot register the WireGuard socket: {err}"))?;
 
@@ -231,6 +248,7 @@ pub async fn start(cfg: BridgeConfig, wg_socket_fd: Option<i32>) -> Result<(), S
         shared: Arc::clone(shared),
         mtu: usize::from(cfg.mtu),
         last_handshake_request: None,
+        seq: SeqTracker::default(),
     };
 
     shared.set_status(BridgeStatus {
@@ -326,6 +344,22 @@ fn adopt_socket(fd: i32) -> io::Result<std::net::UdpSocket> {
     }
 }
 
+/// Ask for `size`-byte receive and send buffers, best effort.
+///
+/// Returns the sizes the kernel reports afterwards (Linux reports double the
+/// granted value, which includes its bookkeeping overhead). A failure leaves
+/// the defaults in place: a smaller buffer is a performance problem, not a
+/// reason to refuse to start.
+fn enlarge_socket_buffers(socket: &std::net::UdpSocket, size: usize) -> (usize, usize) {
+    let socket = socket2::SockRef::from(socket);
+    let _ = socket.set_recv_buffer_size(size);
+    let _ = socket.set_send_buffer_size(size);
+    (
+        socket.recv_buffer_size().unwrap_or(0),
+        socket.send_buffer_size().unwrap_or(0),
+    )
+}
+
 /// Bind the ordinary UDP socket used when no Android fd is supplied.
 fn bind_tunnel_socket(endpoint: SocketAddr) -> io::Result<std::net::UdpSocket> {
     let bind = if endpoint.is_ipv4() {
@@ -372,6 +406,17 @@ struct BridgeLoop {
     /// expire without `tick` returning an error, and a handshake attempt can
     /// give up, so the loop occasionally asks for a fresh one.
     last_handshake_request: Option<Instant>,
+    /// Retransmission detection for the perf counters.
+    seq: SeqTracker,
+}
+
+/// What woke the bridge loop.
+enum Wake {
+    Tunnel(io::Result<(usize, SocketAddr)>),
+    UdpEvent(Option<UdpEvent>),
+    Tick,
+    Engine,
+    Timer,
 }
 
 impl BridgeLoop {
@@ -392,20 +437,40 @@ impl BridgeLoop {
                 .poll_delay(smoltcp::time::Instant::now())
                 .map(|delay| Duration::from_micros(delay.total_micros()));
 
-            tokio::select! {
+            let wake = tokio::select! {
                 _ = &mut stop => break,
-                received = self.tunnel_socket.recv_from(&mut datagram) => {
+                received = self.tunnel_socket.recv_from(&mut datagram) => Wake::Tunnel(received),
+                event = self.reply_rx.recv() => Wake::UdpEvent(event),
+                _ = ticker.tick() => Wake::Tick,
+                // A dial finished or a cellular socket can move bytes: without
+                // this the loop would only notice on the next tick, adding up to
+                // TICK_INTERVAL to every server reply.
+                _ = std::future::poll_fn(|cx| self.engine.poll_ready(cx)) => Wake::Engine,
+                _ = tokio::time::sleep(gateway_delay.unwrap_or_default()), if gateway_delay.is_some() => Wake::Timer,
+            };
+            let started = Instant::now();
+            let p = perf();
+
+            match wake {
+                Wake::Tunnel(received) => {
+                    perf::add(&p.wake_tunnel, 1);
                     if let Ok((n, from)) = received {
                         self.on_tunnel_datagram(&datagram[..n], from).await;
                     }
-                    for _ in 1..TUNNEL_RECV_BATCH {
+                    let mut drained = 1;
+                    while drained < TUNNEL_RECV_BATCH {
                         match self.tunnel_socket.try_recv_from(&mut datagram) {
                             Ok((n, from)) => self.on_tunnel_datagram(&datagram[..n], from).await,
                             Err(_) => break,
                         }
+                        drained += 1;
+                    }
+                    if drained == TUNNEL_RECV_BATCH {
+                        perf::add(&p.wg_batch_full, 1);
                     }
                 }
-                event = self.reply_rx.recv() => {
+                Wake::UdpEvent(event) => {
+                    perf::add(&p.wake_udp_reply, 1);
                     match event {
                         Some(UdpEvent::Datagram { flow, payload }) => {
                             self.on_udp_reply(flow, &payload).await;
@@ -414,18 +479,18 @@ impl BridgeLoop {
                         None => break,
                     }
                 }
-                _ = ticker.tick() => {
+                Wake::Tick => {
+                    perf::add(&p.wake_tick, 1);
                     self.service_tunnel_timers().await;
                     self.expire_udp();
+                    self.seq.expire(Instant::now());
                 }
-                // A dial finished or a cellular socket can move bytes: without
-                // this the loop would only notice on the next tick, adding up to
-                // TICK_INTERVAL to every server reply.
-                _ = std::future::poll_fn(|cx| self.engine.poll_ready(cx)) => {}
-                _ = tokio::time::sleep(gateway_delay.unwrap_or_default()), if gateway_delay.is_some() => {}
+                Wake::Engine => perf::add(&p.wake_engine, 1),
+                Wake::Timer => perf::add(&p.wake_timer, 1),
             }
 
             self.service_gateway().await;
+            perf::record_loop(started.elapsed());
         }
 
         self.shutdown();
@@ -441,10 +506,14 @@ impl BridgeLoop {
         {
             return;
         }
+        let p = perf();
+        perf::add(&p.wg_rx_datagrams, 1);
+        perf::add(&p.wg_rx_bytes, datagram.len() as u64);
         // A decrypt error means "wait for the re-handshake"; it is never a
         // reason to tear the link down.
-        if let Ok(output) = self.tunnel.handle_udp(datagram) {
-            self.absorb_tunnel(output).await;
+        match self.tunnel.handle_udp(datagram) {
+            Ok(output) => self.absorb_tunnel(output).await,
+            Err(_) => perf::add(&p.wg_decrypt_errors, 1),
         }
     }
 
@@ -479,7 +548,7 @@ impl BridgeLoop {
     /// Send the tunnel's network datagrams and route its decrypted packets.
     async fn absorb_tunnel(&mut self, output: TunnelOutput) {
         for datagram in output.to_network {
-            let _ = self.tunnel_socket.send_to(&datagram, self.endpoint).await;
+            self.send_datagram(&datagram).await;
         }
         for packet in output.to_tunnel {
             self.route_inner(packet).await;
@@ -488,6 +557,7 @@ impl BridgeLoop {
 
     /// Demultiplex one decrypted inner IP packet.
     async fn route_inner(&mut self, packet: Vec<u8>) {
+        self.seq.observe(&packet, Direction::In, Instant::now());
         // UDP is diverted before smoltcp; keep the bytes only on that path so
         // the common TCP case does not pay for a clone.
         let udp_packet = is_ipv4_udp(&packet).then(|| packet.clone());
@@ -511,6 +581,7 @@ impl BridgeLoop {
             return;
         };
         flow.last_seen = Instant::now();
+        perf::add(&perf().udp_out_packets, 1);
         let _ = flow.socket.send(&outbound.payload).await;
     }
 
@@ -527,13 +598,14 @@ impl BridgeLoop {
         let socket = match bind_flow_socket(flow.client.port()) {
             Ok(socket) => match UdpSocket::from_std(socket) {
                 Ok(socket) => socket,
-                Err(_) => return,
+                Err(_) => return perf::add(&perf().udp_open_failed, 1),
             },
-            Err(_) => return,
+            Err(_) => return perf::add(&perf().udp_open_failed, 1),
         };
         if socket.connect(flow.dst).await.is_err() {
-            return;
+            return perf::add(&perf().udp_open_failed, 1);
         }
+        perf::add(&perf().udp_flows_opened, 1);
 
         let socket = Arc::new(socket);
         let reader = spawn_reader(Arc::clone(&socket), self.reply_tx.clone(), flow);
@@ -554,8 +626,10 @@ impl BridgeLoop {
         }
         // The capped variant: an oversized reply is dropped here rather than
         // handed to the tunnel only to be lost there.
-        if let Some(reply) = self.udp.handle_reply_within_mtu(flow, payload, self.mtu) {
-            self.encapsulate_and_send(&reply).await;
+        perf::add(&perf().udp_in_packets, 1);
+        match self.udp.handle_reply_within_mtu(flow, payload, self.mtu) {
+            Some(reply) => self.encapsulate_and_send(&reply).await,
+            None => perf::add(&perf().udp_reply_dropped_oversize, 1),
         }
     }
 
@@ -584,7 +658,9 @@ impl BridgeLoop {
         for handle in self.engine.closed_handles() {
             self.gateway.tcp_release(handle, now);
         }
+        let now_instant = Instant::now();
         for packet in packets {
+            self.seq.observe(&packet, Direction::Out, now_instant);
             self.encapsulate_and_send(&packet).await;
         }
 
@@ -627,8 +703,20 @@ impl BridgeLoop {
     async fn encapsulate_and_send(&mut self, packet: &[u8]) {
         if let Ok(output) = self.tunnel.encapsulate(packet) {
             for datagram in output.to_network {
-                let _ = self.tunnel_socket.send_to(&datagram, self.endpoint).await;
+                self.send_datagram(&datagram).await;
             }
+        }
+    }
+
+    /// Put one WireGuard datagram on the wire, counting it.
+    async fn send_datagram(&mut self, datagram: &[u8]) {
+        let p = perf();
+        match self.tunnel_socket.send_to(datagram, self.endpoint).await {
+            Ok(_) => {
+                perf::add(&p.wg_tx_datagrams, 1);
+                perf::add(&p.wg_tx_bytes, datagram.len() as u64);
+            }
+            Err(_) => perf::add(&p.wg_send_errors, 1),
         }
     }
 
@@ -661,6 +749,7 @@ impl BridgeLoop {
         else {
             return false;
         };
+        perf::add(&perf().udp_flows_evicted, 1);
         self.drop_flow(flow);
         true
     }
@@ -1016,6 +1105,24 @@ mod tests {
         );
         assert!(!is_running());
         assert_eq!(status().state, BridgeState::Idle);
+    }
+
+    /// Android's default WireGuard socket buffers overflowed in bursts; the
+    /// bridge must ask for more and report what it got.
+    #[test]
+    fn the_wireguard_socket_buffers_are_enlarged() {
+        let socket = std::net::UdpSocket::bind("127.0.0.1:0").expect("bind");
+        let sock = socket2::SockRef::from(&socket);
+        let (rcv_before, snd_before) = (
+            sock.recv_buffer_size().unwrap(),
+            sock.send_buffer_size().unwrap(),
+        );
+
+        let (rcv, snd) = enlarge_socket_buffers(&socket, WG_SOCKET_BUFFER);
+
+        assert!(rcv > rcv_before, "receive buffer grew: {rcv_before} -> {rcv}");
+        assert!(snd > snd_before, "send buffer grew: {snd_before} -> {snd}");
+        assert_eq!(rcv, sock.recv_buffer_size().unwrap(), "reports the real size");
     }
 
     #[tokio::test]

@@ -217,6 +217,17 @@ async fn real_bridge_carries_multisegment_tcp_udp_and_rejects_bad_expectations()
     assert_eq!(result.received_bytes, payload.len());
     server.await.unwrap();
 
+    // The perf counters exported to Android must reflect this run: the
+    // relay's duplicated datagrams are rejected as replays, which shows up as
+    // decrypt errors, and the splice carried the response.
+    let snapshot: serde_json::Value =
+        serde_json::from_str(&cellbridge::native::snapshot_json()).unwrap();
+    let perf = &snapshot["perf"];
+    assert!(perf["wg_rx_datagrams"].as_u64().unwrap() > 0, "{perf}");
+    assert!(perf["tcp_out_segments"].as_u64().unwrap() > 0, "{perf}");
+    assert!(perf["wg_decrypt_errors"].as_u64().unwrap() >= 1, "{perf}");
+    assert!(perf["dial_ok"].as_u64().unwrap() >= 1, "{perf}");
+
     let udp = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
     let udp_addr = udp.local_addr().unwrap();
     let udp_server = tokio::spawn(async move {

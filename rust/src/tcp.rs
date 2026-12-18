@@ -197,7 +197,10 @@ impl TcpSpliceEngine {
     pub fn on_accept(&mut self, handle: SocketHandle, _client: SocketAddr, dst: SocketAddr) {
         let (tx, rx) = oneshot::channel();
         tokio::spawn(async move {
-            let _ = tx.send(TcpStream::connect(dst).await);
+            let started = std::time::Instant::now();
+            let result = TcpStream::connect(dst).await;
+            crate::perf::record_dial(result.is_ok(), started.elapsed());
+            let _ = tx.send(result);
         });
         self.flows.insert(
             handle,
