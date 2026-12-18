@@ -15,19 +15,27 @@
 //!
 //! Nothing on the poll path blocks: the dial runs asynchronously and is only
 //! consulted (never waited on), so a destination that never answers cannot stall
-//! other flows or the tunnel loop. A splice whose destination could not be
+//! other flows or the tunnel loop. [`TcpSpliceEngine::poll_ready`] lets the
+//! caller sleep until a dial finishes or a real socket can make progress, so
+//! bytes from the internet are forwarded as soon as they arrive rather than on
+//! the caller's next timer tick. A splice whose destination could not be
 //! dialled, or whose real socket fails, is torn down by resetting the
 //! client-facing socket rather than left hanging.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
-use std::io::{ErrorKind, Read, Write};
-use std::net::{Shutdown, SocketAddr, TcpStream};
+use std::future::Future;
+use std::io::ErrorKind;
+use std::net::{Shutdown, SocketAddr};
+use std::pin::Pin;
 use std::sync::Arc;
-use std::sync::mpsc::{self, Receiver, TryRecvError};
+use std::task::{Context, Poll};
 
 use smoltcp::iface::SocketHandle;
 use smoltcp::socket::tcp::{self, RecvError};
+use socket2::SockRef;
+use tokio::net::TcpStream;
+use tokio::sync::oneshot::{self, error::TryRecvError};
 
 use crate::gateway::Gateway;
 use crate::stats::StatsCounters;
@@ -65,9 +73,15 @@ pub enum IoOp {
 /// One in-flight splice: the client-facing smoltcp socket and the real socket.
 struct Flow {
     /// The real socket to the destination, once the dial has completed.
+    ///
+    /// A tokio socket so its readiness is tracked by the reactor: `try_read`
+    /// and `try_write` clear readiness on `WouldBlock`, which is what makes
+    /// [`TcpSpliceEngine::poll_ready`] wake exactly when there is work.
     peer: Option<TcpStream>,
     /// The background dial, while it is still in flight.
-    dialing: Option<Receiver<std::io::Result<TcpStream>>>,
+    dialing: Option<oneshot::Receiver<std::io::Result<TcpStream>>>,
+    /// The dial finished with an error (seen by [`TcpSpliceEngine::poll_ready`]).
+    dial_failed: bool,
     /// Bytes dequeued from smoltcp for the peer that it has not accepted yet.
     to_peer: Vec<u8>,
     /// Bytes read from the peer that the gateway has not accepted yet. Kept
@@ -97,6 +111,9 @@ impl Flow {
         if self.peer.is_some() {
             return Dial::Ready;
         }
+        if self.dial_failed {
+            return Dial::Failed;
+        }
         match self.dialing.as_mut().map(|rx| rx.try_recv()) {
             Some(Ok(Ok(stream))) => {
                 self.peer = Some(stream);
@@ -104,7 +121,11 @@ impl Flow {
                 Dial::Ready
             }
             // An error from `try_recv` (sender gone) or from the dial itself.
-            Some(Ok(Err(_))) | Some(Err(TryRecvError::Disconnected)) => Dial::Failed,
+            Some(Ok(Err(_))) | Some(Err(TryRecvError::Closed)) => {
+                self.dialing = None;
+                self.dial_failed = true;
+                Dial::Failed
+            }
             Some(Err(TryRecvError::Empty)) => Dial::Pending,
             // No peer and no dial: the flow was created broken.
             None => Dial::Failed,
@@ -155,7 +176,7 @@ impl TcpSpliceEngine {
         let mut ops = Vec::with_capacity(self.flows.len());
         for (handle, flow) in self.flows.drain() {
             if let Some(stream) = flow.peer.as_ref() {
-                let _ = stream.shutdown(Shutdown::Both);
+                shutdown(stream, Shutdown::Both);
             }
             ops.push(IoOp::Reset { handle });
             self.finished.borrow_mut().push(handle);
@@ -174,18 +195,16 @@ impl TcpSpliceEngine {
     ///
     /// Must be called from within a `tokio` runtime: the dial is a spawned task.
     pub fn on_accept(&mut self, handle: SocketHandle, _client: SocketAddr, dst: SocketAddr) {
-        let (tx, rx) = mpsc::channel();
+        let (tx, rx) = oneshot::channel();
         tokio::spawn(async move {
-            let result = tokio::net::TcpStream::connect(dst)
-                .await
-                .and_then(tokio::net::TcpStream::into_std);
-            let _ = tx.send(result);
+            let _ = tx.send(TcpStream::connect(dst).await);
         });
         self.flows.insert(
             handle,
             Flow {
                 peer: None,
                 dialing: Some(rx),
+                dial_failed: false,
                 to_peer: Vec::new(),
                 to_client: Vec::new(),
                 client_closed: false,
@@ -193,6 +212,47 @@ impl TcpSpliceEngine {
                 peer_closed: false,
             },
         );
+    }
+
+    /// Wait until a splice can make progress without the client's help.
+    ///
+    /// Resolves when a dial has finished, when a real socket has bytes to read
+    /// that the client-facing side can take, or when a write-blocked real
+    /// socket can take more. The caller then runs [`Self::pump`]. Progress that
+    /// depends on the client (an ACK freeing smoltcp's send buffer, new client
+    /// bytes) arrives through the tunnel and wakes the caller that way, so a
+    /// flow waiting on the client is deliberately not polled here: its socket
+    /// would stay readable and turn this into a busy loop.
+    ///
+    /// A finished dial is moved into the flow here, so `pump` sees it as
+    /// ready. Registers `cx`'s waker with every socket it inspects.
+    pub fn poll_ready(&mut self, cx: &mut Context<'_>) -> Poll<()> {
+        let mut ready = false;
+        for flow in self.flows.values_mut() {
+            if let Some(rx) = flow.dialing.as_mut() {
+                if let Poll::Ready(result) = Pin::new(rx).poll(cx) {
+                    flow.dialing = None;
+                    match result {
+                        Ok(Ok(stream)) => flow.peer = Some(stream),
+                        Ok(Err(_)) | Err(_) => flow.dial_failed = true,
+                    }
+                    ready = true;
+                }
+                continue;
+            }
+            let Some(stream) = flow.peer.as_ref() else {
+                continue;
+            };
+            let wants_read = !flow.peer_eof && !flow.peer_closed && flow.to_client.is_empty();
+            if wants_read && stream.poll_read_ready(cx).is_ready() {
+                ready = true;
+            }
+            let wants_write = !flow.client_closed && !flow.to_peer.is_empty();
+            if wants_write && stream.poll_write_ready(cx).is_ready() {
+                ready = true;
+            }
+        }
+        if ready { Poll::Ready(()) } else { Poll::Pending }
     }
 
     /// Drive every splice, returning the work the caller must apply.
@@ -279,7 +339,7 @@ impl TcpSpliceEngine {
             }
 
             let mut buf = [0u8; CHUNK];
-            let read = flow.peer.as_mut().map(|stream| stream.read(&mut buf));
+            let read = flow.peer.as_ref().map(|stream| stream.try_read(&mut buf));
             match read {
                 Some(Ok(0)) => {
                     flow.peer_eof = true;
@@ -312,7 +372,7 @@ impl TcpSpliceEngine {
         }
 
         let mut buf = [0u8; CHUNK];
-        let read = flow.peer.as_mut().map(|stream| stream.read(&mut buf));
+        let read = flow.peer.as_ref().map(|stream| stream.try_read(&mut buf));
         match read {
             Some(Ok(0)) => flow.peer_eof = true,
             Some(Ok(n)) => {
@@ -351,7 +411,7 @@ impl TcpSpliceEngine {
         let mut buf = [0u8; CHUNK];
         loop {
             if !flow.to_peer.is_empty() {
-                match flow.peer.as_mut().map(|stream| stream.write(&flow.to_peer)) {
+                match flow.peer.as_ref().map(|stream| stream.try_write(&flow.to_peer)) {
                     Some(Ok(0)) => {
                         Self::tear_down(flow, handle, ops);
                         return;
@@ -378,7 +438,7 @@ impl TcpSpliceEngine {
                 }
                 Err(RecvError::Finished) => {
                     if let Some(stream) = flow.peer.as_ref() {
-                        let _ = stream.shutdown(Shutdown::Write);
+                        shutdown(stream, Shutdown::Write);
                     }
                     flow.client_closed = true;
                     return;
@@ -402,7 +462,7 @@ impl TcpSpliceEngine {
     /// failure for a clean end of response.
     fn tear_down(flow: &mut Flow, handle: SocketHandle, ops: &mut Vec<IoOp>) {
         if let Some(stream) = flow.peer.as_ref() {
-            let _ = stream.shutdown(Shutdown::Both);
+            shutdown(stream, Shutdown::Both);
         }
         flow.client_closed = true;
         flow.peer_closed = true;
@@ -428,6 +488,14 @@ impl TcpSpliceEngine {
     pub fn closed_handles(&self) -> Vec<SocketHandle> {
         self.finished.borrow_mut().drain(..).collect()
     }
+}
+
+/// Shut down one or both halves of a real socket, ignoring errors.
+///
+/// tokio only offers an async write shutdown; the poll path must not await, so
+/// the syscall is made directly on the descriptor.
+fn shutdown(stream: &TcpStream, how: Shutdown) {
+    let _ = SockRef::from(stream).shutdown(how);
 }
 
 #[cfg(test)]
@@ -691,6 +759,86 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(1)).await;
         }
         received
+    }
+
+    /// Wait for [`TcpSpliceEngine::poll_ready`], failing after `limit`.
+    async fn ready_within(engine: &mut TcpSpliceEngine, limit: Duration) -> bool {
+        tokio::time::timeout(limit, std::future::poll_fn(|cx| engine.poll_ready(cx)))
+            .await
+            .is_ok()
+    }
+
+    /// The bridge loop sleeps on `poll_ready`: it must wake for a finished dial
+    /// and for bytes arriving from the internet, or every server reply waits
+    /// for the loop's next timer tick.
+    #[tokio::test]
+    async fn poll_ready_wakes_for_the_dial_and_for_peer_bytes() {
+        let (dst, server) = data_server(3000).await;
+        let client: SocketAddr = "10.10.10.1:53000".parse().unwrap();
+
+        let mut gw = Gateway::new(GW_ADDR, GW_PREFIX, MTU);
+        let mut engine = TcpSpliceEngine::new();
+        let (handle, server_seq, client_seq) = handshake(&mut gw, client, dst);
+        engine.on_accept(handle, client, dst);
+
+        assert!(
+            ready_within(&mut engine, Duration::from_secs(2)).await,
+            "a finished dial wakes the caller"
+        );
+        // The dial result was taken by `poll_ready`; `pump` must see it.
+        let ops = engine.pump(&mut gw);
+        apply(&mut gw, ops);
+        gw.poll(Instant::now());
+
+        // Each round: the engine wakes for peer bytes (or, once smoltcp's
+        // window is full, the simulated client's ACK moves things along, as a
+        // tunnel packet would in the bridge).
+        let mut seen = BTreeMap::new();
+        for _ in 0..200 {
+            harvest(&mut gw, client, &mut seen);
+            if seen.len() >= 3000 {
+                break;
+            }
+            gw.push_rx(tcp_packet(
+                client,
+                dst,
+                client_seq,
+                Some(server_seq.wrapping_add(seen.len() as u32)),
+                ACK,
+                &[],
+            ));
+            gw.poll(Instant::now());
+            ready_within(&mut engine, Duration::from_millis(20)).await;
+            let ops = engine.pump(&mut gw);
+            apply(&mut gw, ops);
+            gw.poll(Instant::now());
+        }
+        assert_eq!(seen.len(), 3000, "every peer byte reached the client");
+        tokio::time::timeout(Duration::from_secs(5), server)
+            .await
+            .expect("server finishes")
+            .expect("server task");
+    }
+
+    /// An idle splice must not report readiness forever: a level-triggered
+    /// wake with nothing to do would spin the bridge loop.
+    #[tokio::test]
+    async fn poll_ready_stays_pending_while_nothing_can_move() {
+        let (dst, _server) = echo_server().await;
+        let client: SocketAddr = "10.10.10.1:53001".parse().unwrap();
+
+        let mut gw = Gateway::new(GW_ADDR, GW_PREFIX, MTU);
+        let mut engine = TcpSpliceEngine::new();
+        let (handle, _, _) = handshake(&mut gw, client, dst);
+        engine.on_accept(handle, client, dst);
+        assert!(ready_within(&mut engine, Duration::from_secs(2)).await);
+        let ops = engine.pump(&mut gw);
+        apply(&mut gw, ops);
+
+        assert!(
+            !ready_within(&mut engine, Duration::from_millis(200)).await,
+            "an idle splice leaves the caller asleep"
+        );
     }
 
     #[tokio::test]

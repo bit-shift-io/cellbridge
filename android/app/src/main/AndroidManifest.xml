@@ -22,7 +22,10 @@
             <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE" android:value="Continuous userspace WireGuard gateway from Wi-Fi LAN to cellular internet"/>
         </service>
         <receiver android:name="dev.cellbridge.BootReceiver" android:exported="false">
-            <intent-filter><action android:name="android.intent.action.BOOT_COMPLETED"/></intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED"/>
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED"/>
+            </intent-filter>
         </receiver>
         <service
             android:name="dev.cellbridge.BridgeTileService"

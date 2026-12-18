@@ -124,6 +124,12 @@ fn absorb(out: &mut TunnelOutput, result: TunnResult<'_>) -> Result<bool, Tunnel
 /// A point-to-point WireGuard tunnel.
 pub struct Tunnel {
     tunn: Tunn,
+    /// Reused destination buffer for boringtun.
+    ///
+    /// Every result is copied out (`absorb` calls `to_vec`) before the next
+    /// call, so one buffer serves all operations. Allocating and zeroing a
+    /// fresh 64 KiB buffer per datagram cost a large memset on every packet.
+    scratch: Vec<u8>,
 }
 
 impl Tunnel {
@@ -145,7 +151,10 @@ impl Tunnel {
             None,
         );
 
-        Ok(Tunnel { tunn })
+        Ok(Tunnel {
+            tunn,
+            scratch: vec![0u8; MAX_DATAGRAM],
+        })
     }
 
     /// Whether a handshake has completed and a session is live.
@@ -160,9 +169,15 @@ impl Tunnel {
     /// boringtun queues the packet and emits a handshake initiation instead;
     /// the queued packet is delivered once the session comes up.
     pub fn encapsulate(&mut self, ip_packet: &[u8]) -> Result<TunnelOutput, TunnelError> {
-        let mut buf = vec![0u8; ip_packet.len().max(MIN_PACKET_BUFFER) + 32];
+        let needed = ip_packet.len().max(MIN_PACKET_BUFFER) + 32;
+        if self.scratch.len() < needed {
+            self.scratch.resize(needed, 0);
+        }
         let mut output = TunnelOutput::default();
-        absorb(&mut output, self.tunn.encapsulate(ip_packet, &mut buf))?;
+        absorb(
+            &mut output,
+            self.tunn.encapsulate(ip_packet, &mut self.scratch),
+        )?;
         Ok(output)
     }
 
@@ -175,10 +190,10 @@ impl Tunnel {
         let mut output = TunnelOutput::default();
         let mut current = datagram;
         loop {
-            let mut buf = vec![0u8; MAX_DATAGRAM];
             // Per boringtun: after a WriteToNetwork, keep calling with an empty
             // datagram to flush any queued packets until Done.
-            if !absorb(&mut output, self.tunn.decapsulate(None, current, &mut buf))? {
+            let result = self.tunn.decapsulate(None, current, &mut self.scratch);
+            if !absorb(&mut output, result)? {
                 break;
             }
             current = &[];
@@ -190,9 +205,8 @@ impl Tunnel {
     ///
     /// Any resulting datagrams land in [`TunnelOutput::to_network`].
     pub fn tick(&mut self) -> Result<TunnelOutput, TunnelError> {
-        let mut buf = vec![0u8; MAX_DATAGRAM];
         let mut output = TunnelOutput::default();
-        absorb(&mut output, self.tunn.update_timers(&mut buf))?;
+        absorb(&mut output, self.tunn.update_timers(&mut self.scratch))?;
         Ok(output)
     }
 }

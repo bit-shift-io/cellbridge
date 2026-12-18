@@ -14,7 +14,12 @@ boringtun = "0.7.1"
 bytes = "1.12.1"
 flutter_rust_bridge = "=2.13.0"
 getrandom = "0.2.17"
-smoltcp = "0.14.0"
+# `socket-tcp-cubic`: without a congestion controller smoltcp sends the whole
+# window in one burst and, after a loss, resends it all again — on a lossy
+# Wi-Fi link that turns a few drops into multi-second stalls.
+# `assembler-max-segment-count-32`: track up to 32 out-of-order holes instead
+# of 4, so later segments are not discarded while a lost one is resent.
+smoltcp = { version = "0.14.0", features = ["socket-tcp-cubic", "assembler-max-segment-count-32"] }
 socket2 = "0.6.5"
 tokio = { version = "1.54.0", features = ["macros", "rt-multi-thread", "net", "io-util", "io-std", "signal", "time", "sync"] }
 serde = { version = "1", features = ["derive"] }

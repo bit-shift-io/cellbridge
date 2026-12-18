@@ -69,6 +69,14 @@ const TICK_INTERVAL: Duration = Duration::from_millis(100);
 /// without queueing a meaningful number of empty packets.
 const HANDSHAKE_RETRY_INTERVAL: Duration = Duration::from_secs(2);
 
+/// Most WireGuard datagrams handled per wake-up before the gateway is serviced.
+///
+/// After the awaited receive, further datagrams already queued on the socket
+/// are drained without waiting, so a burst costs one smoltcp poll and one splice
+/// pump instead of one per packet. Bounded so a flood cannot starve the timers
+/// or the UDP replies.
+const TUNNEL_RECV_BATCH: usize = 64;
+
 /// Idle time after which a forwarded UDP flow's socket is released.
 ///
 /// Kept in step with the forwarder's own idle timeout so the socket table and
@@ -387,16 +395,13 @@ impl BridgeLoop {
             tokio::select! {
                 _ = &mut stop => break,
                 received = self.tunnel_socket.recv_from(&mut datagram) => {
-                    // Android DatagramSocket is dual-stack: IPv4 replies arrive
-                    // as ::ffff:a.b.c.d. Compare canonical addresses while still
-                    // enforcing the configured peer's IP and port.
-                    if let Ok((n, from)) = received
-                        && from.ip().to_canonical() == self.endpoint.ip().to_canonical()
-                        && from.port() == self.endpoint.port() {
-                        // A decrypt error means "wait for the re-handshake"; it
-                        // is never a reason to tear the link down.
-                        if let Ok(output) = self.tunnel.handle_udp(&datagram[..n]) {
-                            self.absorb_tunnel(output).await;
+                    if let Ok((n, from)) = received {
+                        self.on_tunnel_datagram(&datagram[..n], from).await;
+                    }
+                    for _ in 1..TUNNEL_RECV_BATCH {
+                        match self.tunnel_socket.try_recv_from(&mut datagram) {
+                            Ok((n, from)) => self.on_tunnel_datagram(&datagram[..n], from).await,
+                            Err(_) => break,
                         }
                     }
                 }
@@ -413,6 +418,10 @@ impl BridgeLoop {
                     self.service_tunnel_timers().await;
                     self.expire_udp();
                 }
+                // A dial finished or a cellular socket can move bytes: without
+                // this the loop would only notice on the next tick, adding up to
+                // TICK_INTERVAL to every server reply.
+                _ = std::future::poll_fn(|cx| self.engine.poll_ready(cx)) => {}
                 _ = tokio::time::sleep(gateway_delay.unwrap_or_default()), if gateway_delay.is_some() => {}
             }
 
@@ -420,6 +429,23 @@ impl BridgeLoop {
         }
 
         self.shutdown();
+    }
+
+    /// Decrypt and route one datagram received on the WireGuard socket.
+    async fn on_tunnel_datagram(&mut self, datagram: &[u8], from: SocketAddr) {
+        // Android DatagramSocket is dual-stack: IPv4 replies arrive as
+        // ::ffff:a.b.c.d. Compare canonical addresses while still enforcing the
+        // configured peer's IP and port.
+        if from.ip().to_canonical() != self.endpoint.ip().to_canonical()
+            || from.port() != self.endpoint.port()
+        {
+            return;
+        }
+        // A decrypt error means "wait for the re-handshake"; it is never a
+        // reason to tear the link down.
+        if let Ok(output) = self.tunnel.handle_udp(datagram) {
+            self.absorb_tunnel(output).await;
+        }
     }
 
     /// Advance WireGuard timers and make sure a handshake is under way.
@@ -550,12 +576,13 @@ impl BridgeLoop {
             apply_op(&mut self.gateway, op);
         }
 
-        // A second poll flushes the FIN/RST the applied ops queued, so a
-        // finished socket can be removed without truncating its last segment.
+        // A second poll flushes the FIN/RST the applied ops queued. Finished
+        // sockets are released, not removed: the gateway frees each once its
+        // queued bytes and FIN have been acknowledged.
         self.gateway.poll(now);
         let packets = self.gateway.take_tx();
         for handle in self.engine.closed_handles() {
-            self.gateway.tcp_remove(handle);
+            self.gateway.tcp_release(handle, now);
         }
         for packet in packets {
             self.encapsulate_and_send(&packet).await;
@@ -580,6 +607,7 @@ impl BridgeLoop {
         for op in self.engine.tear_down_all() {
             apply_op(&mut self.gateway, op);
         }
+        self.gateway.abort_released();
         self.gateway.poll(now);
         packets.extend(self.gateway.take_tx());
         for handle in self.engine.closed_handles() {

@@ -44,6 +44,15 @@ const TCP_BUFFER_SIZE: usize = 128 * 1024;
 /// many ports cannot leave the pool sitting above it.
 const MAX_IDLE_LISTENERS: usize = 64;
 
+/// Longest a released connection may keep delivering its last bytes.
+///
+/// A released socket is normally freed as soon as smoltcp reports it closed,
+/// which takes about one round trip once the client has acknowledged the
+/// final data and FIN. A client that vanished never acknowledges, and smoltcp
+/// would retransmit to it indefinitely, so this caps how long its buffers are
+/// held.
+const RELEASE_TIMEOUT: Duration = Duration::from_secs(30);
+
 /// The IPv4 protocol number for UDP.
 const UDP_PROTOCOL: u8 = 17;
 
@@ -95,6 +104,9 @@ pub struct Gateway {
     /// Destination ports of pure SYNs seen since the last poll, so a listener
     /// is available for each of them before the stack runs.
     pending_syns: Vec<u16>,
+    /// Connections the splice has finished with that may still be delivering
+    /// queued bytes and their FIN, with the deadline for freeing them anyway.
+    releasing: Vec<(SocketHandle, Instant)>,
 }
 
 /// One idle listening socket, and when it last absorbed a SYN.
@@ -143,6 +155,7 @@ impl Gateway {
             sockets,
             listeners: Vec::new(),
             pending_syns: Vec::new(),
+            releasing: Vec::new(),
         }
     }
 
@@ -191,7 +204,23 @@ impl Gateway {
         // push the pool above the cap; trimming here restores the bound so the
         // high-water mark does not persist.
         self.trim_idle_listeners();
+        self.reap_released(now);
         events
+    }
+
+    /// Free released connections that have finished closing (or overstayed).
+    fn reap_released(&mut self, now: Instant) {
+        let sockets = &mut self.sockets;
+        self.releasing.retain(|&(handle, deadline)| {
+            let state = sockets.get::<tcp::Socket>(handle).state();
+            let done = matches!(state, tcp::State::Closed | tcp::State::TimeWait);
+            if done || now >= deadline {
+                sockets.remove(handle);
+                false
+            } else {
+                true
+            }
+        });
     }
 
     /// Make sure every pending SYN has an idle listener to match against.
@@ -243,6 +272,11 @@ impl Gateway {
             tcp::SocketBuffer::new(vec![0; TCP_BUFFER_SIZE]),
             tcp::SocketBuffer::new(vec![0; TCP_BUFFER_SIZE]),
         );
+        // smoltcp's default is no congestion control: it bursts the whole
+        // window at once and, after a retransmit timeout, resends all of it.
+        // On a lossy Wi-Fi link that self-inflicts more loss. The setting is
+        // carried from the listener into the accepted connection.
+        socket.set_congestion_control(tcp::CongestionControl::Cubic);
         socket
             .listen(port)
             .expect("a fresh socket accepts a nonzero listen port");
@@ -341,6 +375,17 @@ impl Gateway {
         events
     }
 
+    /// The congestion controller a connection socket runs.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `handle` does not refer to a socket in the set.
+    pub fn tcp_congestion_control(&self, handle: SocketHandle) -> tcp::CongestionControl {
+        self.sockets
+            .get::<tcp::Socket>(handle)
+            .congestion_control()
+    }
+
     /// Remove and return every outbound IP packet the stack has produced.
     pub fn take_tx(&mut self) -> Vec<Vec<u8>> {
         self.device.drain_tx()
@@ -409,6 +454,35 @@ impl Gateway {
     /// must be removed exactly once.
     pub fn tcp_remove(&mut self, handle: SocketHandle) {
         self.sockets.remove(handle);
+    }
+
+    /// Hand a finished connection back to the gateway to free once it is closed.
+    ///
+    /// This is how the bridge disposes of a splice's socket. A graceful close
+    /// leaves the response tail and the FIN in smoltcp's send buffer until the
+    /// client acknowledges them; removing the socket at that point would discard
+    /// them and answer the client's next segment with a reset, truncating the
+    /// response. The socket is instead freed by a later [`Gateway::poll`] once it
+    /// reaches `Closed` or `TimeWait`, or after [`RELEASE_TIMEOUT`] if the client
+    /// never acknowledges. An aborted socket is already `Closed` and goes on the
+    /// next poll, after its reset has been sent.
+    pub fn tcp_release(&mut self, handle: SocketHandle, now: Instant) {
+        self.releasing.push((handle, now + RELEASE_TIMEOUT));
+    }
+
+    /// Abort every released connection still delivering its tail.
+    ///
+    /// Used when the tunnel is lost: nothing will reach the client anyway, so
+    /// the sockets are reset and freed by the next poll.
+    pub fn abort_released(&mut self) {
+        for &(handle, _) in &self.releasing {
+            self.sockets.get_mut::<tcp::Socket>(handle).abort();
+        }
+    }
+
+    /// How many released connections are still delivering their last bytes.
+    pub fn releasing_count(&self) -> usize {
+        self.releasing.len()
     }
 
     /// How many sockets the stack currently holds.
@@ -939,6 +1013,82 @@ mod tests {
             accepted, TCP_BUFFER_SIZE,
             "the whole advertised window is available in one write"
         );
+    }
+
+    /// Without a congestion controller smoltcp bursts its whole window and,
+    /// after a timeout, resends all of it — a few Wi-Fi drops become
+    /// multi-second stalls. Accepted connections must run Cubic.
+    #[test]
+    fn accepted_connections_use_cubic_congestion_control() {
+        let mut g = Gateway::new(GW_ADDR, GW_PREFIX, MTU);
+        g.push_rx(syn(client(), dst()));
+        let events = g.poll(Instant::now());
+        let GatewayEvent::TcpAccepted { handle, .. } = events[0];
+        assert_eq!(
+            g.tcp_congestion_control(handle),
+            tcp::CongestionControl::Cubic
+        );
+    }
+
+    /// Open a connection whose client has completed the handshake.
+    fn connected(g: &mut Gateway) -> SocketHandle {
+        g.push_rx(syn(client(), dst()));
+        let events = g.poll(Instant::now());
+        let GatewayEvent::TcpAccepted { handle, .. } = events[0];
+        let synack = parse(&g.take_tx()[0]);
+        g.push_rx(tcp_packet(
+            client(),
+            dst(),
+            CLIENT_ISN + 1,
+            Some(synack.seq + 1),
+            ACK,
+            &[],
+            None,
+        ));
+        g.poll(Instant::now());
+        g.take_tx();
+        handle
+    }
+
+    /// Releasing a gracefully closed socket must not discard the response
+    /// tail still waiting for the client's ACK: removing it early answered the
+    /// client's next segment with a reset and truncated the response.
+    #[test]
+    fn a_released_socket_is_kept_until_its_tail_is_delivered() {
+        let mut g = Gateway::new(GW_ADDR, GW_PREFIX, MTU);
+        let handle = connected(&mut g);
+        let start = Instant::now();
+
+        g.tcp_send(handle, &[7u8; 10_000]).expect("send the tail");
+        g.tcp_close(handle);
+        g.poll(start);
+        g.tcp_release(handle, start);
+        g.poll(start);
+        g.take_tx();
+        assert_eq!(g.releasing_count(), 1, "unacknowledged bytes keep it");
+        assert_eq!(g.tcp_state(handle), tcp::State::FinWait1);
+
+        // A client that never acknowledges does not pin the buffers forever.
+        g.poll(start + RELEASE_TIMEOUT);
+        assert_eq!(g.releasing_count(), 0, "freed after the release timeout");
+        assert_eq!(g.socket_count(), 1, "only the ICMP socket is left");
+    }
+
+    #[test]
+    fn a_released_aborted_socket_is_freed_on_the_next_poll() {
+        let mut g = Gateway::new(GW_ADDR, GW_PREFIX, MTU);
+        let handle = connected(&mut g);
+
+        g.tcp_abort(handle);
+        g.tcp_release(handle, Instant::now());
+        g.poll(Instant::now());
+        let tx = g.take_tx();
+        assert!(
+            tx.iter().any(|pkt| parse(pkt).flags & 0x04 != 0),
+            "the reset is sent before the socket is freed"
+        );
+        assert_eq!(g.releasing_count(), 0);
+        assert_eq!(g.socket_count(), 1, "only the ICMP socket is left");
     }
 
     #[test]

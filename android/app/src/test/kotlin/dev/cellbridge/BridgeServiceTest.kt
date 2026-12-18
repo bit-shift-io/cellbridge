@@ -219,4 +219,39 @@ class BridgeServiceTest {
         receiver.onReceive(context, Intent(Intent.ACTION_BOOT_COMPLETED))
         assertEquals(BridgeService::class.java.name, shadowOf(context).nextStartedService.component!!.className)
     }
+
+    @Test fun app_update_restarts_a_configured_bridge() {
+        val context = RuntimeEnvironment.getApplication()
+        val store = object : ConfigStore {
+            var saved: Map<String, Any?>? = null
+            override fun read() = saved
+            override fun write(value: Map<String, Any?>) { saved = value }
+        }
+        val receiver = BootReceiver { store }
+        receiver.onReceive(context, Intent(Intent.ACTION_MY_PACKAGE_REPLACED))
+        assertNull(shadowOf(context).nextStartedService)
+        store.write(mapOf("privateKey" to "redacted"))
+        receiver.onReceive(context, Intent(Intent.ACTION_MY_PACKAGE_REPLACED))
+        assertEquals(BridgeService::class.java.name, shadowOf(context).nextStartedService.component!!.className)
+    }
+
+    @Test fun unrelated_broadcasts_do_not_start_the_bridge() {
+        val context = RuntimeEnvironment.getApplication()
+        val store = object : ConfigStore {
+            override fun read(): Map<String, Any?> = mapOf("privateKey" to "redacted")
+            override fun write(value: Map<String, Any?>) {}
+        }
+        BootReceiver { store }.onReceive(context, Intent(Intent.ACTION_PACKAGE_REPLACED))
+        assertNull(shadowOf(context).nextStartedService)
+    }
+
+    /** Robolectric does not resolve manifest receivers, so read the manifest's receiver entry. */
+    @Test fun manifest_routes_boot_and_update_to_the_receiver() {
+        val manifest = java.io.File("src/main/AndroidManifest.xml").readText()
+        val receiver = Regex("""<receiver android:name="dev\.cellbridge\.BootReceiver".*?</receiver>""", RegexOption.DOT_MATCHES_ALL)
+            .find(manifest)?.value ?: error("BootReceiver is not declared")
+        for (action in listOf(Intent.ACTION_BOOT_COMPLETED, Intent.ACTION_MY_PACKAGE_REPLACED)) {
+            assertTrue(action, receiver.contains("<action android:name=\"$action\"/>"))
+        }
+    }
 }
