@@ -5,8 +5,9 @@
 # key. POSIX sh / BusyBox ash only.
 #
 #   sh cellbridge-provision.sh check-internet
-#       Exit 0 when the router has working internet, 75 when it does not.
-#       Callers must wait and retry rather than proceeding.
+#       Exit 0 when setup can run: the router has working internet, or it
+#       has every package setup would download. 75 otherwise: callers must
+#       wait and retry rather than proceeding.
 #
 #   sh cellbridge-provision.sh register PHONE_PUBLIC_KEY PRIORITY
 #       Serialize registration, verify internet, then configure or reuse the
@@ -42,8 +43,24 @@ internet_works() {
 	return 1
 }
 
+# Setup downloads only what is missing: with all of it installed it needs no
+# internet, as when the phone being set up is the router's only uplink.
+has_everything() {
+	command -v curl >/dev/null 2>&1 || return 1
+	command -v wg >/dev/null 2>&1 || return 1
+	ip -Version 2>/dev/null | grep -q iproute2 || return 1
+	[ -s /etc/ssl/certs/ca-certificates.crt ] || return 1
+	ip link del dev cbprobe0 >/dev/null 2>&1 || true
+	ip link add dev cbprobe0 type wireguard >/dev/null 2>&1 || return 1
+	ip link del dev cbprobe0 >/dev/null 2>&1 || true
+}
+
 check_internet() {
 	internet_works && { log 'Router internet is available'; return 0; }
+	if has_everything; then
+		log 'Router internet is unavailable, but setup has everything it needs'
+		return 0
+	fi
 	log 'Router internet is unavailable; waiting for the user to restore it'
 	return 75
 }

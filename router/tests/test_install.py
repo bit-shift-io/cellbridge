@@ -873,11 +873,22 @@ esac
 
     def test_provision_internet_check_reports_offline_without_mutations(self):
         self.env["NET_OFFLINE"] = "1"
+        # Offline with a package to download: wait.
+        (self.root / "etc/ssl/certs/ca-certificates.crt").unlink()
         result = self.run_script("cellbridge-provision.sh", "check-internet", success=False)
         self.assertEqual(result.returncode, 75)
         self.assertFalse((self.root / "etc/cellbridge-backup").exists())
         self.env.pop("NET_OFFLINE")
         self.run_script("cellbridge-provision.sh", "check-internet")
+
+    def test_provision_registers_offline_when_nothing_needs_downloading(self):
+        # The phone being set up may be the router's only uplink.
+        self.env["NET_OFFLINE"] = "1"
+        result = self.run_script("cellbridge-provision.sh", "check-internet")
+        self.assertIn("setup has everything it needs", result.stderr)
+        result = self.run_script("cellbridge-provision.sh", "register", KEY, "1")
+        self.assertEqual(self.phones(), "wg0 10.10.10.1 51820 51821 1 -\n")
+        self.assertTrue(any(line.startswith("CELLBRIDGE1:") for line in result.stdout.splitlines()))
 
     def test_provision_register_is_idempotent_for_the_same_public_key(self):
         self.run_script("cellbridge-provision.sh", "register", KEY, "5")

@@ -187,8 +187,11 @@ has its ownership marker and Wi-Fi-only keepalive configuration.
 The app drives `router/cellbridge-provision.sh`, which wraps setup for
 programmatic use:
 
-- `check-internet` exits `0` when the router has internet and `75` when it does
-  not, so the app knows to wait rather than proceed.
+- `check-internet` exits `0` when setup can run and `75` when it cannot, so the
+  app knows to wait rather than proceed. Setup can run when the router has
+  internet, or when it already has every package setup would download (curl,
+  full `ip`, a CA bundle, `wg` and kernel WireGuard): a router whose only uplink
+  is the phone being set up has no internet until it is.
 - `register PUBLIC_KEY PRIORITY` takes a `mkdir` lock, re-checks internet, and
   calls `cellbridge-setup.sh --register --app-output`. `--register` reuses the
   phone whose public key already matches (otherwise adds the next free phone),
