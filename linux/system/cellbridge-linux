@@ -45,10 +45,10 @@ die() { log "$*" >&2; exit 1; }
 
 # One string field of the payload's flat JSON object.
 field() {
-	sed -n "s/.*\"$1\":\"\\([^\"]*\\)\".*/\\1/p" "$CONFIG" | head -n 1
+	sed -n "s/.*\"$1\"[[:space:]]*:[[:space:]]*\"\\([^\"]*\\)\".*/\\1/p" "$CONFIG" | head -n 1
 }
 number() {
-	sed -n "s/.*\"$1\":\\([0-9][0-9]*\\).*/\\1/p" "$CONFIG" | head -n 1
+	sed -n "s/.*\"$1\"[[:space:]]*:[[:space:]]*\\([0-9][0-9]*\\).*/\\1/p" "$CONFIG" | head -n 1
 }
 
 # The config's values reach ip, wg and nft as root: each must have its form.
