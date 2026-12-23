@@ -1,0 +1,143 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+# CellBridge's phone side on a Linux phone, with the kernel's WireGuard.
+#
+#     cellbridge-linux [CONFIG]
+#
+# CONFIG (default /etc/cellbridge/phone.conf) holds the router's setup
+# payload, the line `CELLBRIDGE1:{...}` that cellbridge-setup.sh prints and
+# shows as a QR, including phonePrivateKey. The router side is unchanged.
+#
+# Android needs a userspace gateway because it will not forward another
+# device's packets without root. Linux forwards them in the kernel:
+#   - cb0, a WireGuard link to the router (10.10.10.2), up only while the
+#     router's endpoint is on a directly connected network (the home Wi-Fi);
+#   - packets arriving on cb0 are routed by table 51900, whose default route
+#     is the cellular IPv4 path: the session's own link if it has IPv4, else
+#     the 464XLAT CLAT (clat) on an IPv6-only carrier, else unreachable, so
+#     the router's health checks fail over instead of looping over Wi-Fi;
+#   - they are masqueraded onto that path, with the MSS clamped to its MTU.
+# The phone's own traffic is not touched.
+set -u
+CONFIG=${1:-/etc/cellbridge/phone.conf}
+IF=cb0
+TABLE=51900
+PRIORITY=1000
+CELL=${CELLBRIDGE_CELL:-rmnet_data0}
+CLAT=${CELLBRIDGE_CLAT:-clat}
+RUN=/run/cellbridge
+
+log() { echo "cellbridge: $*"; }
+die() { log "$*" >&2; exit 1; }
+
+# One string field of the payload's flat JSON object.
+field() {
+	sed -n "s/.*\"$1\":\"\\([^\"]*\\)\".*/\\1/p" "$CONFIG" | head -n 1
+}
+number() {
+	sed -n "s/.*\"$1\":\\([0-9][0-9]*\\).*/\\1/p" "$CONFIG" | head -n 1
+}
+
+load() {
+	[ -r "$CONFIG" ] || die "cannot read $CONFIG"
+	grep -q '^CELLBRIDGE1:{' "$CONFIG" || die "$CONFIG holds no CELLBRIDGE1 payload"
+	ADDRESS=$(field address)
+	PEER=$(field peerPublicKey)
+	PSK=$(field presharedKey)
+	ENDPOINT=$(field endpoint)
+	PRIVATE=$(field phonePrivateKey)
+	MTU=$(number mtu)
+	: "${MTU:=1420}"
+	for v in ADDRESS PEER ENDPOINT PRIVATE; do
+		eval "[ -n \"\$$v\" ]" || die "the payload has no $v (phonePrivateKey comes with the router's QR)"
+	done
+	ENDPOINT_IP=${ENDPOINT%:*}
+}
+
+# The router's endpoint is on a directly connected network.
+at_home() {
+	ip -4 route get "$ENDPOINT_IP" 2>/dev/null | grep -qv ' via '
+}
+
+# The cellular IPv4 path: the session's own link, else the CLAT.
+egress() {
+	if ip -4 -o addr show dev "$CELL" 2>/dev/null | grep -q inet; then
+		echo "$CELL"
+	elif ip link show dev "$CLAT" >/dev/null 2>&1; then
+		echo "$CLAT"
+	fi
+}
+
+up() {
+	mkdir -p -m 0700 "$RUN"
+	(umask 077; printf '%s\n' "$PRIVATE" > "$RUN/private"; printf '%s\n' "$PSK" > "$RUN/psk")
+	ip link add "$IF" type wireguard
+	if [ -n "$PSK" ]; then
+		wg set "$IF" private-key "$RUN/private" peer "$PEER" preshared-key "$RUN/psk" \
+			endpoint "$ENDPOINT" allowed-ips 0.0.0.0/0 persistent-keepalive 25
+	else
+		wg set "$IF" private-key "$RUN/private" peer "$PEER" \
+			endpoint "$ENDPOINT" allowed-ips 0.0.0.0/0 persistent-keepalive 25
+	fi
+	rm -f "$RUN/private" "$RUN/psk"
+	ip addr add "$ADDRESS" dev "$IF"
+	ip link set "$IF" mtu "$MTU" up
+	sysctl -q -w net.ipv4.ip_forward=1
+	ip rule add iif "$IF" lookup "$TABLE" priority "$PRIORITY"
+	nft -f - <<N
+table ip cellbridge
+delete table ip cellbridge
+table ip cellbridge {
+	chain postrouting {
+		type nat hook postrouting priority srcnat; policy accept;
+		iifname "$IF" oifname != "$IF" masquerade
+	}
+	chain forward {
+		type filter hook forward priority mangle; policy accept;
+		iifname "$IF" tcp flags syn tcp option maxseg size set rt mtu
+	}
+}
+N
+	log "up: $ADDRESS, router $ENDPOINT"
+}
+
+down() {
+	ip link del "$IF" 2>/dev/null
+	while ip rule del iif "$IF" lookup "$TABLE" 2>/dev/null; do :; done
+	ip route flush table "$TABLE" 2>/dev/null
+	nft delete table ip cellbridge 2>/dev/null
+	rm -f "$RUN/egress"
+	log down
+}
+
+route() {
+	e=$(egress)
+	[ "$e" = "$(cat "$RUN/egress" 2>/dev/null)" ] && return
+	if [ -n "$e" ]; then
+		ip route replace default dev "$e" table "$TABLE"
+		log "egress $e"
+	else
+		ip route replace unreachable default table "$TABLE"
+		log "no cellular IPv4 path"
+	fi
+	echo "$e" > "$RUN/egress"
+}
+
+sync() {
+	if at_home; then
+		ip link show dev "$IF" >/dev/null 2>&1 || up
+		route
+	elif ip link show dev "$IF" >/dev/null 2>&1; then
+		down
+	fi
+}
+
+[ "${CELLBRIDGE_TEST:-}" ] && return 0
+load
+trap 'down; exit 0' TERM INT
+down >/dev/null
+sync
+while true; do
+	timeout 60 ip monitor address link route 2>/dev/null | while read -r _; do sync; done
+	sync
+done

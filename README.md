@@ -40,12 +40,20 @@ Because the phone originates the connections itself, **no root is required** and
 | **Out of scope** | Raw protocols (GRE/ESP), IPv6, root, USB/Bluetooth tethering |
 | **Fallback** | Prefer healthy CellBridge, then USB tether, then WAN; no internet if none works |
 
+## Linux phones
+
+A Linux phone needs no app: the kernel forwards the router's traffic.
+[`linux/`](linux/README.md) has `cellbridge-linux`, which brings up kernel
+WireGuard from the same setup payload and routes the tunnel out of mobile data,
+with the router scripts unchanged.
+
 ## Project structure
 
 * `lib/` — Flutter UI (dashboard, configuration).
 * `android/` — Kotlin platform layer: foreground service, `ConnectivityManager`, socket binding.
 * `rust/` — Rust core: `boringtun` tunnel, `smoltcp` gateway, TCP/UDP proxy engine.
 * `router/` — OpenWrt (Flint 3) setup and revert scripts.
+* `linux/` — the phone side for Linux phones, with kernel WireGuard.
 * `docs/` — the design spec and implementation plan.
 
 For router installation, see [router/README.md](router/README.md). Setup generates
