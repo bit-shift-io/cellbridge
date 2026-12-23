@@ -2,11 +2,18 @@
 # SPDX-License-Identifier: MIT
 # CellBridge's phone side on a Linux phone, with the kernel's WireGuard.
 #
-#     cellbridge-linux [CONFIG]
+#     cellbridge-linux [CONFIG | --user USER]
 #
 # CONFIG (default /etc/cellbridge/phone.conf) holds the router's setup
 # payload, the line `CELLBRIDGE1:{...}` that cellbridge-setup.sh prints and
-# shows as a QR, including phonePrivateKey. The router side is unchanged.
+# shows as a QR, including phonePrivateKey; or the same fields as the app
+# saves them, a flat JSON object with privateKey. With --user, it is that
+# user's ~/.config/cellbridge/phone.conf, which the app writes; the
+# cellbridge-linux@USER unit runs it so. The router side is unchanged.
+#
+# While it runs, /run/cellbridge/status.json says how the bridge is for the
+# app: state (connecting, connected or error), its reason, the tunnel's byte
+# counters and the cellular path.
 #
 # Android needs a userspace gateway because it will not forward another
 # device's packets without root. Linux forwards them in the kernel:
@@ -19,7 +26,13 @@
 #   - they are masqueraded onto that path, with the MSS clamped to its MTU.
 # The phone's own traffic is not touched.
 set -u
-CONFIG=${1:-/etc/cellbridge/phone.conf}
+if [ "${1:-}" = --user ]; then
+	home=$(getent passwd "${2:?--user needs a user}" | cut -d: -f6)
+	[ -n "$home" ] || { echo "cellbridge: no user $2" >&2; exit 1; }
+	CONFIG=$home/.config/cellbridge/phone.conf
+else
+	CONFIG=${1:-/etc/cellbridge/phone.conf}
+fi
 IF=cb0
 TABLE=51900
 PRIORITY=1000
@@ -38,19 +51,30 @@ number() {
 	sed -n "s/.*\"$1\":\\([0-9][0-9]*\\).*/\\1/p" "$CONFIG" | head -n 1
 }
 
+# The config's values reach ip, wg and nft as root: each must have its form.
+KEY='^[A-Za-z0-9+/]\{42\}[AEIMQUYcgkosw048]=$'
+IPV4='[0-9]\{1,3\}\.[0-9]\{1,3\}\.[0-9]\{1,3\}\.[0-9]\{1,3\}'
+check() {
+	printf '%s\n' "$2" | grep -q "$3" || die "the config's $1 is not valid"
+}
+
 load() {
 	[ -r "$CONFIG" ] || die "cannot read $CONFIG"
-	grep -q '^CELLBRIDGE1:{' "$CONFIG" || die "$CONFIG holds no CELLBRIDGE1 payload"
+	grep -q '{' "$CONFIG" || die "$CONFIG holds no CellBridge configuration"
 	ADDRESS=$(field address)
 	PEER=$(field peerPublicKey)
 	PSK=$(field presharedKey)
 	ENDPOINT=$(field endpoint)
 	PRIVATE=$(field phonePrivateKey)
+	[ -n "$PRIVATE" ] || PRIVATE=$(field privateKey)
 	MTU=$(number mtu)
 	: "${MTU:=1420}"
-	for v in ADDRESS PEER ENDPOINT PRIVATE; do
-		eval "[ -n \"\$$v\" ]" || die "the payload has no $v (phonePrivateKey comes with the router's QR)"
-	done
+	check address "$ADDRESS" "^$IPV4/[0-9]\{1,2\}\$"
+	check endpoint "$ENDPOINT" "^$IPV4:[0-9]\{1,5\}\$"
+	check peerPublicKey "$PEER" "$KEY"
+	check privateKey "$PRIVATE" "$KEY"
+	[ -z "$PSK" ] || check presharedKey "$PSK" "$KEY"
+	[ "$MTU" -ge 1280 ] && [ "$MTU" -le 1500 ] || die "the config's mtu is not valid"
 	ENDPOINT_IP=${ENDPOINT%:*}
 }
 
@@ -69,17 +93,20 @@ egress() {
 }
 
 up() {
-	mkdir -p -m 0700 "$RUN"
-	(umask 077; printf '%s\n' "$PRIVATE" > "$RUN/private"; printf '%s\n' "$PSK" > "$RUN/psk")
+	# The run directory is readable (status.json); the keys pass through a
+	# private one.
+	mkdir -p "$RUN" && chmod 755 "$RUN"
+	mkdir -p -m 0700 "$RUN/keys" && chmod 700 "$RUN/keys"
+	(umask 077; printf '%s\n' "$PRIVATE" > "$RUN/keys/private"; printf '%s\n' "$PSK" > "$RUN/keys/psk")
 	ip link add "$IF" type wireguard
 	if [ -n "$PSK" ]; then
-		wg set "$IF" private-key "$RUN/private" peer "$PEER" preshared-key "$RUN/psk" \
+		wg set "$IF" private-key "$RUN/keys/private" peer "$PEER" preshared-key "$RUN/keys/psk" \
 			endpoint "$ENDPOINT" allowed-ips 0.0.0.0/0 persistent-keepalive 25
 	else
-		wg set "$IF" private-key "$RUN/private" peer "$PEER" \
+		wg set "$IF" private-key "$RUN/keys/private" peer "$PEER" \
 			endpoint "$ENDPOINT" allowed-ips 0.0.0.0/0 persistent-keepalive 25
 	fi
-	rm -f "$RUN/private" "$RUN/psk"
+	rm -f "$RUN/keys/private" "$RUN/keys/psk"
 	ip addr add "$ADDRESS" dev "$IF"
 	ip link set "$IF" mtu "$MTU" up
 	sysctl -q -w net.ipv4.ip_forward=1
@@ -123,6 +150,32 @@ route() {
 	echo "$e" > "$RUN/egress"
 }
 
+# The status file the app reads; written atomically.
+status() {
+	state=connecting why=
+	if ! ip link show dev "$IF" >/dev/null 2>&1; then
+		why="waiting for the router's Wi-Fi"
+	elif [ -z "$(cat "$RUN/egress" 2>/dev/null)" ]; then
+		state=error why="no mobile data"
+	else
+		last=$(wg show "$IF" latest-handshakes 2>/dev/null | awk '{print $2; exit}')
+		# A session is renewed every two minutes while traffic flows, and
+		# keepalives go every 25 s: three minutes without one is down.
+		if [ "${last:-0}" -gt 0 ] && [ $(($(date +%s) - last)) -lt 180 ]; then
+			state=connected
+		else
+			why="no handshake with the router"
+		fi
+	fi
+	set -- $(wg show "$IF" transfer 2>/dev/null | awk '{print $2, $3; exit}')
+	mkdir -p "$RUN"
+	printf '{"state":"%s","error":"%s","rxBytes":%s,"txBytes":%s,"egress":"%s","time":%s}\n' \
+		"$state" "$why" "${1:-0}" "${2:-0}" "$(cat "$RUN/egress" 2>/dev/null)" "$(date +%s)" \
+		> "$RUN/status.json.new"
+	chmod 644 "$RUN/status.json.new"
+	mv "$RUN/status.json.new" "$RUN/status.json"
+}
+
 sync() {
 	if at_home; then
 		ip link show dev "$IF" >/dev/null 2>&1 || up
@@ -134,9 +187,11 @@ sync() {
 
 [ "${CELLBRIDGE_TEST:-}" ] && return 0
 load
-trap 'down; exit 0' TERM INT
+trap 'kill "$reporter" 2>/dev/null; down; rm -f "$RUN/status.json"; exit 0' TERM INT
 down >/dev/null
 sync
+while :; do status; sleep 2; done &
+reporter=$!
 while true; do
 	timeout 60 ip monitor address link route 2>/dev/null | while read -r _; do sync; done
 	sync

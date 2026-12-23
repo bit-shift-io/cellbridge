@@ -22,7 +22,7 @@ class Dashboard extends StatefulWidget {
   /// Returns the configuration to start with, or `null` when none is saved.
   final BridgeConfig? Function() config;
 
-  /// Optional app-bar actions (the demo uses this to trigger an error).
+  /// Optional app-bar actions (diagnostics, configuration).
   final List<Widget> actions;
 
   /// How often to read status and stats while the bridge is not idle.

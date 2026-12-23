@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=CellBridge
+Comment=Share mobile data with the router
+Exec=/opt/cellbridge/cellbridge
+Icon=dev.cellbridge.cellbridge
+Categories=Network;
+StartupWMClass=dev.cellbridge.cellbridge

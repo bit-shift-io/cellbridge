@@ -1,0 +1,9 @@
+[Unit]
+Description=CellBridge for %i: share mobile data with the router over WireGuard
+After=network-online.target clat.service
+Wants=network-online.target
+
+[Service]
+ExecStart=/usr/lib/cellbridge/cellbridge-linux --user %i
+Restart=on-failure
+RestartSec=5

@@ -42,10 +42,11 @@ Because the phone originates the connections itself, **no root is required** and
 
 ## Linux phones
 
-A Linux phone needs no app: the kernel forwards the router's traffic.
-[`linux/`](linux/README.md) has `cellbridge-linux`, which brings up kernel
-WireGuard from the same setup payload and routes the tunnel out of mobile data,
-with the router scripts unchanged.
+The same app runs on Linux phones. There the kernel does the bridge's work:
+[`linux/system/`](linux/system/README.md) has `cellbridge-linux`, a system service that brings
+up kernel WireGuard and routes the tunnel out of mobile data, and the app
+drives it (on, off, status, byte counts, router setup over SSH). The router
+scripts are unchanged; Android keeps its own backend.
 
 ## Project structure
 
@@ -53,26 +54,12 @@ with the router scripts unchanged.
 * `android/` — Kotlin platform layer: foreground service, `ConnectivityManager`, socket binding.
 * `rust/` — Rust core: `boringtun` tunnel, `smoltcp` gateway, TCP/UDP proxy engine.
 * `router/` — OpenWrt (Flint 3) setup and revert scripts.
-* `linux/` — the phone side for Linux phones, with kernel WireGuard.
+* `linux/` — the Flutter Linux runner; `linux/system/` the Linux phone service (kernel WireGuard), polkit rule and units.
 * `docs/` — the design spec and implementation plan.
 
 For router installation, see [router/README.md](router/README.md). Setup generates
 the phone keys so you can run the script, scan its QR, then save/connect in the
 app. The phone asks Yes/No before replacing a different existing key pair.
-
-## Run the dashboard on Linux (no phone required)
-
-The dashboard runs against a simulated backend, so UI work needs neither an
-Android device nor a router:
-
-```sh
-flutter run -d linux --dart-define=CELLBRIDGE_DEMO=true
-```
-
-The demo shows `Connecting` for about 1.5 seconds, then `Connected` with
-counters and active flows that keep changing. Use the bug icon in the app bar
-to simulate losing the uplink and see the error state. Without the
-`CELLBRIDGE_DEMO` define the app initializes the real Rust bridge instead.
 
 ## Test before changing the router
 

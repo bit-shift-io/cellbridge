@@ -24,6 +24,7 @@ class ConfigScreen extends StatefulWidget {
     this.keyApi,
     this.testConnection,
     this.scanSetupQr,
+    this.pasteSetup = false,
     this.setupRouter,
     this.requestWifiPermissions,
   });
@@ -48,8 +49,12 @@ class ConfigScreen extends StatefulWidget {
 
   /// Opens the QR scanner and returns its decoded text, or null if cancelled.
   ///
-  /// Non-null only on Android; tests inject a fake.
+  /// The camera on Android, a paste dialog on Linux ([pasteSetup]); tests
+  /// inject a fake.
   final Future<String?> Function(BuildContext context)? scanSetupQr;
+
+  /// [scanSetupQr] takes the router's setup text pasted, not a camera scan.
+  final bool pasteSetup;
 
   /// Opens phone-driven setup; returned settings have already been saved.
   final Future<BridgeConfig?> Function(BuildContext context, String? privateKey)? setupRouter;
@@ -563,8 +568,10 @@ class _ConfigScreenState extends State<ConfigScreen> {
                 OutlinedButton.icon(
                   key: const Key('config-scan-qr'),
                   onPressed: _formBusy ? null : _scanSetupQr,
-                  icon: const Icon(Icons.qr_code_scanner),
-                  label: Text(_scanning ? 'Opening camera…' : 'Scan router QR'),
+                  icon: Icon(widget.pasteSetup ? Icons.content_paste : Icons.qr_code_scanner),
+                  label: Text(widget.pasteSetup
+                      ? 'Paste router setup'
+                      : _scanning ? 'Opening camera…' : 'Scan router QR'),
                 ),
                 const SizedBox(height: 8),
               ],

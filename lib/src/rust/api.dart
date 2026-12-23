@@ -35,7 +35,7 @@ Future<void> stopBridge() => RustLib.instance.api.crateApiStopBridge();
 /// The current lifecycle state and last error, if any.
 BridgeStatus status() => RustLib.instance.api.crateApiStatus();
 
-/// The current byte and flow counters.
+/// The current byte, flow and rate counters.
 Stats stats() => RustLib.instance.api.crateApiStats();
 
 /// Generate a WireGuard key pair using the operating system's CSPRNG.
@@ -53,3 +53,25 @@ Future<BridgeKeypair> generateKeypair() =>
 /// includes the key material.
 Future<String> derivePublicKey({required String privateKey}) =>
     RustLib.instance.api.crateApiDerivePublicKey(privateKey: privateKey);
+
+/// Starts router setup over SSH where this process opens its own connection
+/// to the router (Linux; Android hands over a Wi-Fi-bound socket through JNI
+/// instead). `request_json` is the setup request without the address:
+/// username, password, priority, phonePublicKey, expectedFingerprint.
+Future<void> startRouterSetup({
+  required String host,
+  required int port,
+  required String requestJson,
+}) => RustLib.instance.api.crateApiStartRouterSetup(
+  host: host,
+  port: port,
+  requestJson: requestJson,
+);
+
+/// The router setup job's progress, as JSON.
+Future<String> routerSetupSnapshot() =>
+    RustLib.instance.api.crateApiRouterSetupSnapshot();
+
+/// Cancels router setup and clears what it returned.
+Future<void> cancelRouterSetup() =>
+    RustLib.instance.api.crateApiCancelRouterSetup();

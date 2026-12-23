@@ -4,7 +4,7 @@ import 'rust/frb_generated.dart';
 import 'rust/stats.dart';
 
 // The single seam between Rust and the rest of the app. Everything above this
-// file (dashboard, settings, widget tests, the Linux demo) talks to the
+// file (dashboard, settings, widget tests) talks to the
 // `BridgeApi` interface, so it can be mocked without a running Rust library.
 
 export 'rust/config.dart' show BridgeConfig;
@@ -24,8 +24,8 @@ Future<String> ping() =>
 
 /// The bridge operations the UI depends on.
 ///
-/// Kept as an interface so widget tests and the Linux demo can inject a fake
-/// implementation; the production implementation is [FrbBridgeApi].
+/// Kept as an interface so widget tests can inject a fake; Android uses
+/// [AndroidBridgeApi] and Linux phones [LinuxBridgeApi].
 abstract class BridgeApi {
   /// Start the bridge with [config].
   ///
@@ -69,7 +69,7 @@ class FrbBridgeApi implements BridgeApi {
 
 /// The current bridge implementation.
 ///
-/// Settable so the Android service can supply the Wi-Fi-bound socket descriptor
-/// (`bridgeApi = FrbBridgeApi(wgSocketFd: fd)`) and so widget tests or the Linux
-/// demo can inject a fake. The default is the production, fd-less desktop path.
+/// main() sets the system's: [AndroidBridgeApi] or [LinuxBridgeApi]. Settable
+/// so the Android service can supply the Wi-Fi-bound socket descriptor
+/// (`bridgeApi = FrbBridgeApi(wgSocketFd: fd)`) and widget tests a fake.
 BridgeApi bridgeApi = const FrbBridgeApi();

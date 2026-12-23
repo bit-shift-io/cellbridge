@@ -1,0 +1,11 @@
+# A user unit: starts the user's bridge at login when the app left it on.
+[Unit]
+Description=Start CellBridge if it was on
+ConditionPathExists=%h/.config/cellbridge/enabled
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/systemctl start cellbridge-linux@%u.service
+
+[Install]
+WantedBy=default.target

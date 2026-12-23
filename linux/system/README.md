@@ -1,9 +1,10 @@
 # CellBridge on a Linux phone
 
-A Linux phone needs none of the Android app: the kernel does what the app's
-userspace gateway does. `cellbridge-linux` brings up kernel WireGuard to the
-router from the same setup payload the app scans, and forwards the router's
-traffic out of mobile data. The router side (`router/`) is unchanged.
+On a Linux phone the kernel does what the Android app's userspace gateway
+does. `cellbridge-linux` brings up kernel WireGuard to the router and
+forwards the router's traffic out of mobile data; the CellBridge app drives
+it with the same screens as on Android. The router side (`router/`) is
+unchanged.
 
 ```
 LAN clients ──▶ Flint 3 ──WireGuard over Wi-Fi──▶ cb0 ─▶ table 51900 ─▶ mobile data ─▶ Internet
@@ -28,7 +29,40 @@ It follows link, address and route changes with `ip monitor`.
   provides one; the defaults match phonewave's link names (`rmnet_data0`,
   `clat`), and `CELLBRIDGE_CELL` / `CELLBRIDGE_CLAT` override them.
 
-## Setup
+## The app
+
+On Linux the app's backend is this service, not the Rust gateway:
+
+- **On** saves the configuration to `~/.config/cellbridge/phone.conf`
+  (owner-only), marks the bridge on, and starts `cellbridge-linux@$USER`;
+  **Off** stops it. The polkit rule lets a user's active local session start
+  and stop only their own instance, without a password.
+- The dashboard reads `/run/cellbridge/status.json`, which the service writes
+  every two seconds: state, its reason, the tunnel's byte counters and the
+  mobile data path.
+- `cellbridge-autostart`, a user unit, starts the bridge again at login if it
+  was left on.
+- **Set up router over Wi-Fi** works as on Android: the Rust core opens the
+  SSH connection to the router itself. Its phone key and host-key pins are
+  kept in `~/.config/cellbridge/router-setup.json` (owner-only).
+- Without a camera scanner, **Paste router setup** takes the
+  `CELLBRIDGE1:{...}` line `cellbridge-setup.sh` prints with its QR.
+
+To build and install from a PC, as `flutter install` does over adb:
+
+    tool/phone-install.sh [--release] [user@phone]
+
+It copies the source over ssh, builds on the phone (Flutter does not
+cross-build Linux apps for aarch64), and installs the app to `/opt/cellbridge`
+with its desktop entry, this directory's service, polkit rule and units, and
+enables `cellbridge-autostart`. The phone needs the Flutter SDK (default
+`/var/tmp/flutter-sdk`), clang, cmake, ninja, GTK 3 headers, rustup and
+wireguard-tools.
+
+By hand: `sudo make install` here, then `systemctl --global enable
+cellbridge-autostart`.
+
+## Without the app
 
 1. On the router, run `router/cellbridge-setup.sh` (or `--add-phone`) as for
    the app. It prints the `CELLBRIDGE1:{...}` payload with the QR, including

@@ -68,3 +68,33 @@ pub fn generate_keypair() -> BridgeKeypair {
 pub fn derive_public_key(private_key: String) -> Result<String, String> {
     crate::keys::derive_public(&private_key)
 }
+
+/// Starts router setup over SSH where this process opens its own connection
+/// to the router (Linux; Android hands over a Wi-Fi-bound socket through JNI
+/// instead). `request_json` is the setup request without the address:
+/// username, password, priority, phonePublicKey, expectedFingerprint.
+pub fn start_router_setup(host: String, port: u16, request_json: String) -> Result<(), String> {
+    use std::net::ToSocketAddrs;
+    if host.is_empty() || host.len() > 253 || host.contains(char::is_whitespace) || port == 0 {
+        return Err("Invalid router address".into());
+    }
+    let address = (host.as_str(), port)
+        .to_socket_addrs()
+        .map_err(|_| "Could not resolve the router address")?
+        .find(|a| a.is_ipv4())
+        .ok_or("No IPv4 router address")?;
+    let socket = std::net::TcpStream::connect_timeout(&address, std::time::Duration::from_secs(15))
+        .map_err(|_| "SSH connection failed. Check Wi-Fi, router address and port, then retry.")?;
+    let request = serde_json::from_str(&request_json).map_err(|_| "Invalid router setup input")?;
+    crate::provisioning::start(crate::native::runtime()?, socket, request)
+}
+
+/// The router setup job's progress, as JSON.
+pub fn router_setup_snapshot() -> String {
+    crate::provisioning::snapshot_json()
+}
+
+/// Cancels router setup and clears what it returned.
+pub fn cancel_router_setup() {
+    crate::provisioning::cancel()
+}

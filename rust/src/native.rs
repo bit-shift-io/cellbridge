@@ -3,7 +3,7 @@ use crate::{BridgeConfig, bridge};
 use std::sync::OnceLock;
 use tokio::runtime::Runtime;
 
-fn runtime() -> Result<&'static Runtime, String> {
+pub(crate) fn runtime() -> Result<&'static Runtime, String> {
     static RUNTIME: OnceLock<Result<Runtime, String>> = OnceLock::new();
     RUNTIME
         .get_or_init(|| {

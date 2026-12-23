@@ -3,7 +3,6 @@
 
 import 'package:cellbridge/main.dart';
 import 'package:cellbridge/src/bridge.dart';
-import 'package:cellbridge/src/demo_bridge.dart';
 import 'package:cellbridge/src/settings_store.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -69,34 +68,6 @@ void main() {
     expect(find.text('CellBridge'), findsOneWidget);
     expect(find.byKey(const Key('connect-toggle')), findsOneWidget);
     expect(find.byKey(const Key('status-text')), findsOneWidget);
-  });
-
-  testWidgets('demo mode connects and reaches the error UI', (tester) async {
-    final api = DemoBridgeApi();
-    final original = bridgeApi;
-    bridgeApi = api;
-    addTearDown(() async {
-      await api.stop();
-      bridgeApi = original;
-    });
-
-    await tester.pumpWidget(CellBridgeApp(demoApi: api));
-    await tester.tap(find.byKey(const Key('connect-toggle')));
-    await tester.pump();
-    expect(find.text('Connecting'), findsOneWidget);
-
-    await tester.pump(const Duration(milliseconds: 1600));
-    expect(find.text('Connected'), findsOneWidget);
-
-    await tester.pump(const Duration(milliseconds: 500));
-    expect(api.stats().rxBytesPerSec, greaterThan(BigInt.zero));
-    expect(api.stats().txBytesPerSec, greaterThan(BigInt.zero));
-
-    await tester.tap(find.byKey(const Key('simulate-error')));
-    await tester.pump(const Duration(milliseconds: 600));
-    expect(find.byKey(const Key('last-error')), findsOneWidget);
-    expect(api.stats().rxBytesPerSec, BigInt.zero);
-    expect(api.stats().txBytesPerSec, BigInt.zero);
   });
 
   testWidgets('first launch with no saved config opens the config screen', (

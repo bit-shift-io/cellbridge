@@ -31,5 +31,5 @@ class FrbKeyApi implements KeyApi {
       rust.derivePublicKey(privateKey: privateKey);
 }
 
-/// The current key implementation; injectable for tests and demos.
+/// The current key implementation; injectable for tests.
 KeyApi keyApi = const FrbKeyApi();

@@ -5,69 +5,46 @@ import 'package:flutter/services.dart';
 import 'src/bridge.dart' as bridge;
 import 'src/config_screen.dart';
 import 'src/dashboard.dart';
-import 'src/demo_bridge.dart';
 import 'src/settings_store.dart';
 import 'src/android_bridge.dart';
+import 'src/linux_bridge.dart';
 import 'src/diagnostics_screen.dart';
+import 'src/paste_setup_dialog.dart';
 import 'src/qr_scan_screen.dart';
+import 'src/router_setup_api.dart';
 import 'src/router_setup_screen.dart';
-
-/// Runs the dashboard against the simulated backend on desktop:
-///
-///     flutter run -d linux --dart-define=CELLBRIDGE_DEMO=true
-const bool _demoMode = bool.fromEnvironment('CELLBRIDGE_DEMO');
-
-/// Placeholder credentials for the demo; [DemoBridgeApi] ignores them.
-const _demoConfig = bridge.BridgeConfig(
-  privateKey: 'demo-private-key',
-  address: '10.7.0.2/24',
-  peerPublicKey: 'demo-peer-public-key',
-  endpoint: '192.0.2.1:51820',
-  mtu: 1420,
-);
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
 
-  DemoBridgeApi? demoApi;
-  SettingsStore? store;
   bridge.BridgeConfig? config;
 
-  if (_demoMode) {
-    demoApi = DemoBridgeApi();
-    bridge.bridgeApi = demoApi;
-    config = _demoConfig;
-  } else {
-    await bridge.initBridge();
-    if (defaultTargetPlatform == TargetPlatform.android) {
-      final api = AndroidBridgeApi();
-      await api.initialize();
-      bridge.bridgeApi = api;
-    }
-    store = SettingsStore(backend: createSettingsBackend());
-    try {
-      config = await store.load();
-    } catch (error) {
-      // A missing Android channel (Task 10) lands here. Surface it and start
-      // with no configuration rather than pretending an unencrypted store
-      // exists.
-      debugPrint('Could not load saved settings (${error.runtimeType}).');
-    }
+  // Keys are derived in Rust on both systems.
+  await bridge.initBridge();
+  if (defaultTargetPlatform == TargetPlatform.android) {
+    final api = AndroidBridgeApi();
+    await api.initialize();
+    bridge.bridgeApi = api;
+  } else if (defaultTargetPlatform == TargetPlatform.linux) {
+    // A Linux phone: the kernel bridge in linux/ does the work.
+    final api = LinuxBridgeApi();
+    await api.initialize();
+    bridge.bridgeApi = api;
+  }
+  final store = SettingsStore(backend: createSettingsBackend());
+  try {
+    config = await store.load();
+  } catch (error) {
+    // Surface it and start with no configuration rather than pretending an
+    // unencrypted store exists.
+    debugPrint('Could not load saved settings (${error.runtimeType}).');
   }
 
-  runApp(CellBridgeApp(demoApi: demoApi, store: store, initialConfig: config));
+  runApp(CellBridgeApp(store: store, initialConfig: config));
 }
 
 class CellBridgeApp extends StatefulWidget {
-  const CellBridgeApp({
-    super.key,
-    this.demoApi,
-    this.store,
-    this.initialConfig,
-  });
-
-  /// Non-null only in demo mode; supplies the fake backend's error trigger.
-  final DemoBridgeApi? demoApi;
+  const CellBridgeApp({super.key, this.store, this.initialConfig});
 
   /// The settings store behind the config screen. `null` in tests that only
   /// exercise the dashboard.
@@ -98,8 +75,7 @@ class _CellBridgeAppState extends State<CellBridgeApp> {
   @override
   void initState() {
     super.initState();
-    _config =
-        widget.initialConfig ?? (widget.demoApi != null ? _demoConfig : null);
+    _config = widget.initialConfig;
     // On first launch with nothing saved, open the config screen so the
     // dashboard's "no configuration" path guides the user instead of
     // dead-ending.
@@ -138,10 +114,14 @@ class _CellBridgeAppState extends State<CellBridgeApp> {
           requestWifiPermissions: bridge.bridgeApi is AndroidBridgeApi
               ? (bridge.bridgeApi as AndroidBridgeApi).requestWifiPermissions
               : null,
-          setupRouter: defaultTargetPlatform == TargetPlatform.android
+          setupRouter: defaultTargetPlatform == TargetPlatform.android ||
+                  defaultTargetPlatform == TargetPlatform.linux
               ? (context, privateKey) => Navigator.of(context).push<bridge.BridgeConfig>(
                   MaterialPageRoute(builder: (_) => RouterSetupScreen(
                     store: store, existingPrivateKey: privateKey,
+                    api: defaultTargetPlatform == TargetPlatform.linux
+                        ? LinuxRouterSetupApi()
+                        : const AndroidRouterSetupApi(),
                     bridgeRunning: () => bridge.bridgeApi.status().state != bridge.BridgeState.idle,
                   )))
               : null,
@@ -157,11 +137,14 @@ class _CellBridgeAppState extends State<CellBridgeApp> {
                           'presharedKey': config.presharedKey,
                         })
               : null,
-          scanSetupQr: defaultTargetPlatform == TargetPlatform.android
-              ? (context) => Navigator.of(context).push<String>(
-                  MaterialPageRoute(builder: (_) => const QrScanScreen()),
-                )
-              : null,
+          scanSetupQr: switch (defaultTargetPlatform) {
+            TargetPlatform.android => (context) => Navigator.of(context).push<String>(
+              MaterialPageRoute(builder: (_) => const QrScanScreen()),
+            ),
+            TargetPlatform.linux => pasteSetupPayload,
+            _ => null,
+          },
+          pasteSetup: defaultTargetPlatform == TargetPlatform.linux,
           bridgeRunning: () =>
               bridge.bridgeApi.status().state != bridge.BridgeState.idle,
           onSaved: (config) {
@@ -176,7 +159,6 @@ class _CellBridgeAppState extends State<CellBridgeApp> {
 
   @override
   Widget build(BuildContext context) {
-    final demo = widget.demoApi;
     return MaterialApp(
       title: 'CellBridge',
       navigatorKey: _navigatorKey,
@@ -203,13 +185,6 @@ class _CellBridgeAppState extends State<CellBridgeApp> {
               tooltip: 'Configuration',
               icon: const Icon(Icons.settings_outlined),
               onPressed: _openConfig,
-            ),
-          if (demo != null)
-            IconButton(
-              key: const Key('simulate-error'),
-              tooltip: 'Simulate an error',
-              icon: const Icon(Icons.bug_report_outlined),
-              onPressed: () => demo.triggerError(),
             ),
         ],
       ),
