@@ -338,7 +338,7 @@ esac
 	die "--port must be a number between 1 and 65535"
 
 # Strip whitespace the operator may have pasted along with the key.
-PHONE_PUB=$(printf '%s' "$PHONE_PUB" | tr -d '[:space:]')
+PHONE_PUB=$(printf '%s' "$PHONE_PUB" | tr -d ' \t\r\n')
 if [ "$MANUAL_PHONE_KEY" = 1 ]; then
 	is_wireguard_key "$PHONE_PUB" || die "the phone public key must be a 44-character base64 WireGuard key"
 fi

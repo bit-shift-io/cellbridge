@@ -305,6 +305,14 @@ esac
             f"   0: 00000000:{port:04X} 00000000:0000 07 00000000:00000000 00:00000000 00000000     0        0 0 1 0000000000000000 0\n"
         )
 
+    def test_scripts_use_no_tr_character_classes(self):
+        # BusyBox tr on OpenWrt takes '[:space:]' as the characters [ : s p a c e ],
+        # which stripped those letters out of phone keys.
+        for script in Path(__file__).resolve().parents[1].glob("*.sh"):
+            for number, line in enumerate(script.read_text().splitlines(), 1):
+                if "tr " in line and "[:" in line.split("tr ", 1)[1]:
+                    self.fail(f"{script.name}:{number} uses a tr character class")
+
     def test_setup_refuses_port_used_by_another_wireguard_interface_before_changes(self):
         self.add_wireguard_interface("wgserver", 51820)
         self.add_udp_listener(51820)
