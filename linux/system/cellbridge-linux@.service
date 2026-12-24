@@ -1,7 +1,8 @@
 [Unit]
 Description=CellBridge for %i: share mobile data with the router over WireGuard
-After=network-online.target clat.service
-Wants=network-online.target
+# Not network-online.target: a phone's links come and go, and waiting for one at
+# boot only fails the boot (cellbridge restarts until it reaches the router).
+After=NetworkManager.service clat.service
 
 [Service]
 ExecStart=/usr/lib/cellbridge/cellbridge-linux --user %i
