@@ -64,18 +64,6 @@ SettingsStore _storeOn(_MemoryBackend backend) =>
 
 // Removing policy persistence or replacing the full record must break these.
 void _homeWifiTests() {
-  testWidgets('home Wi-Fi permission action is explicit and explains name access', (tester) async {
-    var requests = 0;
-    await tester.pumpWidget(MaterialApp(home: ConfigScreen(
-      store: _storeOn(_MemoryBackend()),
-      bridgeRunning: () => false,
-      requestWifiPermissions: () async { requests++; },
-    )));
-    await tester.pumpAndSettle();
-    expect(find.textContaining('Android requires location'), findsOneWidget);
-    await tester.tap(find.byKey(const Key('config-wifi-permissions')));
-    expect(requests, 1);
-  });
   test('home patterns default only when absent and survive config saves', () async {
     final backend = _MemoryBackend();
     final store = _storeOn(backend);
@@ -90,21 +78,19 @@ void _homeWifiTests() {
     expect((await store.load())!.privateKey, _privateKey);
     expect(await store.loadHomeWifiPatterns(), 'spud*, cabin');
   });
-  testWidgets('configuration loads and saves editable home Wi-Fi patterns', (tester) async {
+  testWidgets('saving the configuration leaves the stored home Wi-Fi names untouched', (tester) async {
     final backend = _MemoryBackend();
     final store = _storeOn(backend);
     await store.save(_config);
     await store.saveHomeWifiPatterns('spud*, cabin');
     await _pumpScreen(tester, store: store, initialConfig: _config);
-    final field = find.byKey(const Key('config-home-wifi'));
-    expect(find.text('spud*, cabin'), findsOneWidget);
-    await tester.enterText(field, 'spud*');
-    await tester.testTextInput.receiveAction(TextInputAction.done);
-    await tester.pump();
+    expect(find.byKey(const Key('config-home-wifi')), findsNothing);
     await tester.tap(find.byKey(const Key('config-save')));
     await tester.pumpAndSettle();
-    expect(await store.loadHomeWifiPatterns(), 'spud*');
+    expect(await store.loadHomeWifiPatterns(), 'spud*, cabin');
+    expect((await store.load())!.privateKey, _privateKey);
   });
+
 }
 
 /// Stand-in for the Rust key functions.
