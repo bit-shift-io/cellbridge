@@ -1,11 +1,11 @@
 use super::{icon, styled_text};
 use crate::icons;
 use crate::theme::{self, TextRole};
-use iced::widget::{button, container, row};
+use iced::widget::{button, container, row, space};
 use iced::{Element, Fill};
 
-/// A title bar with an optional back button.
-pub fn app_bar<'a, M: Clone + 'a>(title: &str, back: Option<M>) -> Element<'a, M> {
+/// A title bar with an optional back button and actions at the end.
+pub fn app_bar<'a, M: Clone + 'a>(title: &str, back: Option<M>, actions: Vec<Element<'a, M>>) -> Element<'a, M> {
     let palette = theme::active();
     let mut bar = row![].align_y(iced::Alignment::Center).spacing(palette.space.sm);
     if let Some(back) = back {
@@ -13,6 +13,7 @@ pub fn app_bar<'a, M: Clone + 'a>(title: &str, back: Option<M>) -> Element<'a, M
             .style(|_, _| button::Style::default()).on_press(back));
     }
     bar = bar.push(styled_text(title.to_string(), palette.role(TextRole::TitleLarge), palette.on_surface));
+    bar = bar.push(space::horizontal()).extend(actions);
     container(bar).height(palette.metrics.app_bar_height).width(Fill).padding([0.0, palette.space.sm]).center_y(palette.metrics.app_bar_height).into()
 }
 

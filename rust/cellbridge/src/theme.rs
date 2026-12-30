@@ -159,6 +159,10 @@ pub struct Typography {
 }
 
 impl Typography {
+    /// The same size in a monospace face, for script output.
+    pub fn mono(self) -> Self { Self { font: Font::MONOSPACE, ..self } }
+
+
     pub fn line_height(&self) -> iced::widget::text::LineHeight {
         iced::widget::text::LineHeight::Absolute(iced::Pixels(self.line_height))
     }

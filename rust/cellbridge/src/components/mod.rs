@@ -51,8 +51,8 @@ mod tests {
             let _: Element<M> = password_field(text, text, false, M::Tap, M::Input);
             let _: Element<M> = section_card(text, spinner());
             let _: Element<M> = setting(text, button(text, ButtonVariant::Text, M::Tap));
-            let _: Element<M> = app_bar(text, Some(M::Tap));
-            let _: Element<M> = app_bar(text, None);
+            let _: Element<M> = app_bar(text, Some(M::Tap), vec![button("x", ButtonVariant::Text, M::Tap)]);
+            let _: Element<M> = app_bar(text, None, vec![]);
             let _: Element<M> = toast(text);
             let _: Element<M> = notice(text, true);
             let _: Element<M> = supporting_text(text);

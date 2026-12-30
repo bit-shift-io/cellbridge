@@ -1,9 +1,22 @@
 //! The CellBridge app: an iced shell over `cellbridge_core`. The core decides;
 //! the screens render and send what the person did.
 
+pub mod app;
 pub mod components;
 pub mod icons;
+pub mod message;
+pub mod platform;
+pub mod screens;
+#[cfg(test)]
+mod test_support;
+#[cfg(test)]
+mod tests;
 pub mod theme;
+
+use app::{App, Screen};
+use iced::{Element, Subscription, Theme};
+use message::Message;
+use std::time::Duration;
 
 #[cfg(target_os = "android")]
 #[unsafe(no_mangle)]
@@ -15,6 +28,49 @@ fn android_main(app: iced_android::AndroidApp) {
     }
 }
 
+impl App {
+    pub fn view(&self) -> Element<'_, Message> {
+        theme::set_active(theme::palette(true));
+        match self.screen() {
+            Screen::Home => self.view_home(),
+            Screen::Settings => self.view_settings(),
+            Screen::HomeWifi => self.view_home_wifi(),
+            Screen::Advanced => self.view_advanced(),
+            Screen::RouterSetup => self.view_setup(),
+            Screen::Diagnostics => self.view_diagnostics(),
+        }
+    }
+
+    pub fn subscription(&self) -> Subscription<Message> {
+        let mut subs = vec![
+            iced::time::every(Duration::from_millis(500)).map(|_| Message::Tick),
+            iced_android::insets().map(Message::Insets),
+            iced_android::system_scale().map(Message::Scale),
+            iced::event::listen_with(|event, _status, _window| match event {
+                iced::Event::Keyboard(iced::keyboard::Event::KeyPressed { key: iced::keyboard::Key::Named(iced::keyboard::key::Named::Escape | iced::keyboard::key::Named::BrowserBack), .. }) => Some(Message::Back),
+                _ => None,
+            }),
+        ];
+        if self.screen() == Screen::RouterSetup && self.setup.is_busy() {
+            subs.push(iced::time::every(Duration::from_millis(400)).map(|_| Message::RsPoll));
+        }
+        Subscription::batch(subs)
+    }
+}
+
 pub fn run() -> iced::Result {
-    Ok(())
+    iced_android::set_system_bars_dark(true);
+    let platform = platform::current();
+    let mut app = iced::application(move || App::new(platform.clone()), App::update, App::view)
+        .title(|_: &App| "CellBridge".to_string())
+        .subscription(App::subscription)
+        .theme(|_: &App| Theme::Dark)
+        .style(|_: &App, _| iced::theme::Style { background_color: theme::palette(true).background, text_color: theme::palette(true).on_surface })
+        .scale_factor(|app: &App| app.scale)
+        .default_font(iced_android::DEFAULT_FONT);
+    for font in iced_android::fonts() {
+        app = app.font(font);
+    }
+    app = app.font(include_bytes!("../assets/MaterialIcons-Regular.otf").as_slice());
+    app.run()
 }
