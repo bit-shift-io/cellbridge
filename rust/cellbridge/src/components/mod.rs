@@ -6,12 +6,14 @@ mod chrome;
 mod dialog;
 mod fields;
 mod forms;
+pub mod reorder_list;
 mod spinner;
 
 pub use buttons::{ButtonVariant, button, button_maybe, icon_button, icon_button_maybe, icon_label_button};
 pub use chrome::{app_bar, toast};
 pub use dialog::dialog;
 pub use fields::{password_field, text_field};
+pub use reorder_list::{Entry, Metrics, ReorderList};
 pub use forms::{notice, section_card, setting, supporting_text, title_text};
 pub use spinner::spinner;
 

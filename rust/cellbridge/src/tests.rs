@@ -791,3 +791,18 @@ fn the_phones_are_listed_by_priority_and_an_arrow_swaps_a_phone_with_its_neighbo
     assert!(a.phones.starting, "moving up asks the core to save the new order");
     let _ = a.view();
 }
+
+#[test]
+fn dropping_a_phone_in_a_new_place_saves_the_order_and_dropping_it_in_place_does_nothing() {
+    let (mut a, fake) = phones_screen(Fake::with_config());
+    let three = r#"{"state":"phones","logs":[],"phones":{"phones":[
+      {"interface":"wg0","priority":1,"label":"A","handshakeAgeSeconds":null,"current":false},
+      {"interface":"wg1","priority":2,"label":"B","handshakeAgeSeconds":null,"current":false},
+      {"interface":"wg2","priority":3,"label":"C","handshakeAgeSeconds":null,"current":false}],"stale":[]}}"#;
+    phones_snapshot(&mut a, &fake, three);
+    run(&mut a, Message::PhDrop("wg1".into(), 1));
+    assert!(!a.phones.starting, "same place: nothing to save");
+    run(&mut a, Message::PhDrop("wg2".into(), 0));
+    assert!(a.phones.starting, "a new place is saved");
+    let _ = a.view();
+}

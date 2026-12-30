@@ -5,7 +5,7 @@
 use super::{gap, muted, page};
 use crate::app::{App, Screen, blocking};
 use crate::icons;
-use crate::components::{ButtonVariant, button, button_maybe, icon_button_maybe, icon_label_button, dialog, notice, password_field, spinner, styled_text, text_field};
+use crate::components::{ButtonVariant, Entry, Metrics, ReorderList, icon, button, button_maybe, icon_label_button, dialog, notice, password_field, spinner, styled_text, text_field};
 use crate::message::{LoginField, Message};
 use crate::screens::router_setup::last_seen;
 use crate::theme::{self, TextRole};
@@ -54,6 +54,10 @@ impl Phones {
 }
 
 /// The phones in their new order after moving one a place up (-1) or down (+1); the list order is the priority.
+const ROW_HEIGHT: f32 = 72.0;
+const ROW_GAP: f32 = 8.0;
+const ROW_GRIP: f32 = 56.0;
+
 pub fn moved_order(rows: &[PhoneRow], interface: &str, delta: i8) -> Option<Vec<String>> {
     let mut order: Vec<String> = rows.iter().map(|r| r.interface.clone()).collect();
     let at = order.iter().position(|i| i == interface)?;
@@ -203,6 +207,19 @@ impl App {
                 Some(order) => self.run_phones(Some(json!({ "kind": "reorder", "order": order }))),
                 None => Task::none(),
             },
+            Message::PhDrop(interface, to) => {
+                let from = self.phones.phones.iter().position(|r| r.interface == interface);
+                if from == Some(to) { return Task::none(); }
+                match from.and_then(|f| moved_order(&self.phones.phones, &interface, to as i8 - f as i8)) {
+                    Some(_) => {
+                        let mut order: Vec<String> = self.phones.phones.iter().map(|r| r.interface.clone()).collect();
+                        let moved = order.remove(from.unwrap());
+                        order.insert(to.min(order.len()), moved);
+                        self.run_phones(Some(json!({ "kind": "reorder", "order": order })))
+                    }
+                    None => Task::none(),
+                }
+            }
             Message::PhEditCancel => { self.phones.editing = None; Task::none() }
             Message::PhSave => {
                 let Some(e) = self.phones.editing.clone() else { return Task::none() };
@@ -237,31 +254,37 @@ impl App {
                 .push(password_field("SSH password", &p.password, p.revealed, Message::PhReveal, |t| Message::PhLogin(LoginField::Password, t)));
             if let (true, Some(e)) = (p.show_errors, p.missing()) { body = body.push(notice(e, true)); }
         } else {
-            body = body.push(muted("The phone at the top is used first. Use the arrows to change the order."));
-            let last = p.phones.len().saturating_sub(1);
+            body = body.push(muted("The phone at the top is used first. Drag a phone by its handle to change the order."));
+            let idle = !p.is_busy();
+            let mut rows: Vec<Entry<'_, Message>> = Vec::new();
             for (place, row_data) in p.phones.iter().enumerate() {
                 let name = if row_data.label.is_empty() { "Unnamed phone".to_string() } else { row_data.label.clone() };
-                if let Some(e) = p.editing.as_ref().filter(|e| e.interface == row_data.interface) {
-                    body = body.push(container(column![
+                let content: Element<'_, Message> = if let Some(e) = p.editing.as_ref().filter(|e| e.interface == row_data.interface) {
+                    container(column![
                         styled_text(format!("{} · editing", row_data.interface), palette.role(TextRole::TitleMedium), palette.on_surface),
                         text_field("Name", &e.name, Message::PhName),
-                        row![button("Cancel", ButtonVariant::Text, Message::PhEditCancel), button_maybe("Save", ButtonVariant::Filled, (!p.is_busy()).then_some(Message::PhSave))].spacing(palette.space.sm),
+                        row![button("Cancel", ButtonVariant::Text, Message::PhEditCancel), button_maybe("Save", ButtonVariant::Filled, idle.then_some(Message::PhSave))].spacing(palette.space.sm),
                     ].spacing(palette.space.md)).padding(palette.space.md).width(Fill)
-                        .style(move |_| container::Style { background: Some(palette.surface_container.into()), border: iced::border::rounded(palette.radius.md), ..Default::default() }));
+                        .style(move |_| container::Style { background: Some(palette.surface_container.into()), border: iced::border::rounded(palette.radius.md), ..Default::default() }).into()
                 } else {
                     let this = if row_data.current { " · this device" } else { "" };
-                    let idle = !p.is_busy();
-                    let (up, down) = (row_data.interface.clone(), row_data.interface.clone());
-                    body = body.push(row![
-                        icon_button_maybe(icons::ARROW_UP, (idle && place > 0).then(|| Message::PhMove(up, -1))),
-                        icon_button_maybe(icons::ARROW_DOWN, (idle && place < last).then(|| Message::PhMove(down, 1))),
+                    row![
+                        container(icon(icons::DRAG_HANDLE, palette.metrics.icon_size, palette.on_surface_variant)).width(ROW_GRIP).center_x(ROW_GRIP),
                         column![
                             styled_text(format!("{}. {name}{this}", place + 1), palette.role(TextRole::BodyLarge), palette.on_surface),
                             muted(format!("{} · {}", row_data.interface, last_seen(row_data.age_seconds))),
                         ].spacing(palette.space.xxs).width(Fill),
-                        button_maybe("Edit", ButtonVariant::Tonal, (!p.is_busy()).then(|| Message::PhEdit(row_data.interface.clone()))),
-                    ].align_y(iced::Alignment::Center).spacing(palette.space.md));
-                }
+                        button_maybe("Edit", ButtonVariant::Tonal, idle.then(|| Message::PhEdit(row_data.interface.clone()))),
+                    ].align_y(iced::Alignment::Center).spacing(palette.space.md).height(ROW_HEIGHT).into()
+                };
+                rows.push(Entry { id: row_data.interface.clone(), content });
+            }
+            if p.editing.is_some() || !idle {
+                // Dragging waits until the edit is done or the router has answered.
+                body = body.push(column(rows.into_iter().map(|e| e.content)).spacing(ROW_GAP));
+            } else {
+                let metrics = Metrics { row_height: ROW_HEIGHT, gap: ROW_GAP, grip_width: ROW_GRIP, scrollable_top: palette.metrics.app_bar_height };
+                body = body.push(ReorderList::new(rows, metrics, Message::PhDrop));
             }
             for slot in &p.stale {
                 body = body.push(row![

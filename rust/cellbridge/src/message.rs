@@ -77,6 +77,7 @@ pub enum Message {
     PhEdit(String),
     PhName(String),
     PhMove(String, i8),
+    PhDrop(String, usize),
     PhEditCancel,
     PhSave,
     PhRepair(String),

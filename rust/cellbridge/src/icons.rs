@@ -20,6 +20,7 @@ pub const CONTENT_COPY: char = '\u{e190}';
 pub const NETWORK_CHECK: char = '\u{e424}';
 pub const RADIO_CHECKED: char = '\u{e503}';
 pub const RADIO_UNCHECKED: char = '\u{e504}';
+pub const DRAG_HANDLE: char = '\u{e206}';
 pub const ARROW_UP: char = '\u{e0a0}';
 pub const ARROW_DOWN: char = '\u{e097}';
 
