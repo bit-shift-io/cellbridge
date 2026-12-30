@@ -27,6 +27,8 @@ pub struct Advanced {
     /// Errors show once Save has been pressed.
     pub show_errors: bool,
     pub testing: bool,
+    /// A field changed while the test ran: its answer is about an older form.
+    pub edited_during_test: bool,
     pub test_result: Option<String>,
     /// The paste box, while open.
     pub paste: Option<String>,
@@ -83,7 +85,14 @@ impl Advanced {
         })
     }
 
+    /// The form changed: an earlier test result no longer describes it.
+    pub fn touched(&mut self) {
+        self.test_result = None;
+        if self.testing { self.edited_during_test = true; }
+    }
+
     fn apply(&mut self, payload: &SetupPayload) {
+        self.touched();
         self.address = payload.address.clone();
         self.peer_key = payload.peer_public_key.clone();
         self.preshared_key = payload.preshared_key.clone().unwrap_or_default();
@@ -102,6 +111,7 @@ impl App {
         match message {
             Message::AdvInput(field, text) => {
                 let a = &mut self.advanced;
+                a.touched();
                 match field {
                     Field::PrivateKey => { a.private_key = text; a.derive(); }
                     Field::Address => a.address = text,
@@ -114,6 +124,7 @@ impl App {
             }
             Message::ToggleReveal => { self.advanced.revealed = !self.advanced.revealed; Task::none() }
             Message::Generate => {
+                self.advanced.touched();
                 let pair = cellbridge_core::generate_keypair();
                 self.advanced.private_key = pair.private_key;
                 self.advanced.derive();
@@ -130,12 +141,15 @@ impl App {
                 self.advanced.show_errors = true;
                 let Some(config) = self.advanced.config() else { return Task::none() };
                 self.advanced.testing = true;
+                self.advanced.edited_during_test = false;
                 self.advanced.test_result = None;
                 let platform = self.platform.clone();
                 blocking(move || platform.test_connection(&config), Message::TestDone)
             }
             Message::TestDone(result) => {
                 self.advanced.testing = false;
+                // An answer about a form that has since changed is dropped.
+                if std::mem::take(&mut self.advanced.edited_during_test) { return Task::none(); }
                 self.advanced.test_result = Some(match result {
                     Ok(()) => "Authenticated WireGuard handshake succeeded over Wi-Fi.".into(),
                     Err(_) => "Wi-Fi connection test failed. Check Wi-Fi, endpoint and paired keys.".into(),
@@ -206,6 +220,7 @@ impl App {
             }
         };
         let mut form = column![
+            button("Set up router over Wi-Fi", ButtonVariant::Filled, Message::StartRouterSetup),
             button("Paste router setup", ButtonVariant::Tonal, Message::PasteOpen),
             password_field("Private key", &a.private_key, a.revealed, Message::ToggleReveal, |t| Message::AdvInput(Field::PrivateKey, t)),
             err(0),

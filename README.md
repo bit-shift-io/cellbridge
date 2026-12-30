@@ -50,11 +50,11 @@ scripts are unchanged; Android keeps its own backend.
 
 ## Project structure
 
-* `lib/` — Flutter UI (dashboard, configuration).
+* `rust/cellbridge/` — the app (iced, on Android and Linux): screens, theme and component kit, a `Platform` seam.
 * `android/` — Kotlin platform layer: foreground service, `ConnectivityManager`, socket binding.
-* `rust/` — Rust core: `boringtun` tunnel, `smoltcp` gateway, TCP/UDP proxy engine.
+* `rust/cellbridge_core/` — Rust core: `boringtun` tunnel, `smoltcp` gateway, TCP/UDP proxy engine, settings, setup-payload parsing, router setup.
 * `router/` — OpenWrt (Flint 3) setup and revert scripts.
-* `linux/` — the Flutter Linux runner; `linux/system/` the Linux phone service (kernel WireGuard), polkit rule and units.
+* `linux/system/` — the Linux phone service (kernel WireGuard), polkit rule and units.
 * `docs/` — the design spec and implementation plan.
 
 For router installation, see [router/README.md](router/README.md). Setup generates
@@ -66,7 +66,7 @@ app. The phone asks Yes/No before replacing a different existing key pair.
 The maintained `standin_router` Rust binary runs on Fedora using normal UDP
 sockets. It exercises the real phone service with TCP, UDP and DNS checks without
 changing Fedora routes or configuring Flint 3. The Android service owns the Rust
-bridge independently of Flutter; the UI displays its state and diagnostics.
+bridge independently of the UI; the app displays its state and diagnostics.
 
 See [the pre-router verification runbook](docs/testing/pre-router-verification.md)
 for builds, key exchange, USB-tether preparation and staged device checks.

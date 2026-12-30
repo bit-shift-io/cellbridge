@@ -2,11 +2,9 @@
 
 ## Prerequisites
 
-* Flutter SDK (stable), 3.47 or newer.
 * Rust toolchain with the Android targets: `aarch64-linux-android` (and
   `x86_64-linux-android` for emulators).
 * Android SDK + NDK; a Pixel 8 (or another arm64 device) for on-device testing.
-* `flutter_rust_bridge_codegen` 2.13.
 * SSH access to the Flint 3.
 
 ## Getting started
@@ -33,7 +31,7 @@ The shape of the work:
 * `BridgeService.kt` — foreground service (`specialUse` type) plus a `BOOT_COMPLETED` receiver.
 * Pass the WireGuard socket fd into Rust. Never use `getFileDescriptor$()` reflection.
 
-### 3. Flutter UI (`lib/`) — Tasks 12–13
+### 3. UI (`rust/cellbridge/`) — Tasks 12–13
 
 * Dashboard: connect/disconnect, status, bytes in/out, active flows.
 * Config: WireGuard keys, tunnel address, endpoint.
@@ -47,5 +45,6 @@ The shape of the work:
 
 * Rust: `cargo test --manifest-path rust/Cargo.toml` (unit tests + `tests/loopback.rs`).
 * Kotlin: `./gradlew :app:testDebugUnitTest`.
-* Flutter: `flutter test`.
+* App: `cargo test --manifest-path rust/Cargo.toml --workspace` (also covers the UI's `update` functions).
+* Run on the desktop: `./run.sh`. Build and install on Android: `./run_adb.sh`.
 * End-to-end, throughput, boot and soak: plan Task 15.

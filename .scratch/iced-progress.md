@@ -5,3 +5,4 @@ Task 3: complete (20 tests)
 Task 4: complete (11 tests)
 Task 5: complete (app crate, theme+kit in-app, 3 tests)
 Tasks 6-8: complete (33 app tests; desktop renders)
+Tasks 9-10: built APK, tablet runs; Kotlin tests pending

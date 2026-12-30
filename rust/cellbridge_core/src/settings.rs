@@ -353,10 +353,10 @@ mod tests {
     }
 
     #[test]
-    fn reads_a_settings_file_written_by_the_flutter_app_and_writes_the_same_keys() {
+    fn reads_a_settings_file_written_by_the_earlier_app_and_writes_the_same_keys() {
         let dir = std::env::temp_dir().join(format!("cb-settings-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        std::fs::copy(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/flutter_era_settings.json"), dir.join("settings.json")).unwrap();
+        std::fs::copy(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/earlier_app_settings.json"), dir.join("settings.json")).unwrap();
         let store = SettingsStore::new(FileBackend::new(dir.clone()));
         let loaded = store.load().unwrap().unwrap();
         assert_eq!(loaded.endpoint, "203.0.113.1:51820");

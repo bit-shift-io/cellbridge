@@ -17,7 +17,7 @@ LAN's **internet exit**, reached over a WireGuard pipe across the existing Wi-Fi
 ```
    LAN clients                                   Phone (Wi-Fi client, no root)
    (192.168.8.0/24)                              ┌──────────────────────────────┐
-        │                                        │ Flutter UI                   │
+        │                                        │ iced UI                      │
         │ internet-bound                         │   └─ Foreground Service       │
         ▼                                        │ Kotlin: net + socket binding │
    ┌──────────────────────┐   WireGuard (UDP)    │ Rust: boringtun + userspace  │
@@ -32,7 +32,7 @@ LAN's **internet exit**, reached over a WireGuard pipe across the existing Wi-Fi
 
 ## 3. Components
 
-1. **Flutter UI (`lib/`)** — dashboard and WireGuard configuration; a view over Rust state.
+1. **UI (`rust/cellbridge/`)** — an iced app: dashboard, settings and router setup; a view over core state. Android reaches the OS through one Kotlin object (`CellBridgeBridge`); Linux through the `Platform` seam's desktop implementation.
 2. **Android platform layer (`android/`)** — foreground service with start-on-boot, plus
    the `ConnectivityManager` work an unrooted Rust process cannot do: request a cellular
    network, bind the process to it, and bind the WireGuard socket to Wi-Fi.

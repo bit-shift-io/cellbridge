@@ -6,7 +6,7 @@ This file tracks progress only.
 
 ## Phase A — Rust core (host-testable)
 
-- [ ] Task 1: Scaffold Flutter + Rust + FRB round-trip
+- [ ] Task 1: Scaffold the UI + Rust core (the UI was Flutter then; it is iced now)
 - [ ] Task 2: `Tunnel` — boringtun wrapper
 - [ ] Task 3: `QueueDevice` — smoltcp device over queues
 - [ ] Task 4: `Gateway` — smoltcp TCP listener in any-IP mode
@@ -19,9 +19,9 @@ This file tracks progress only.
 
 - [ ] Task 9: Kotlin `NetworkBinder`
 - [x] Task 10: `BridgeService` + boot receiver (build/unit verified; device pending)
-- [x] Task 11: Native Rust lifecycle wiring via JNI; Flutter service controls
+- [x] Task 11: Native Rust lifecycle wiring via JNI; service controls
 
-## Phase C — Flutter UI
+## Phase C — UI
 
 - [ ] Task 12: Dashboard
 - [ ] Task 13: Config screen + settings store

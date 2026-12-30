@@ -14,8 +14,8 @@ is needed for this test.
 - Fedora can get its own internet from the same phone's USB tether. First verify
   that arrangement actually works on the phone; Android chooses tether upstream
   independently of CellBridge. A container cannot fix a missing upstream.
-- Flutter displays and controls the native service. The service calls Rust
-  directly through JNI and can run without the Activity or Flutter engine.
+- The app displays and controls the native service. The service calls Rust
+  directly through JNI and can run without the Activity.
 
 ## 1. Build and prove the host path first
 
@@ -24,8 +24,7 @@ From the repository root:
 ```sh
 cargo build --manifest-path rust/Cargo.toml --bins
 cargo test --manifest-path rust/Cargo.toml
-flutter test
-flutter analyze
+cargo clippy --manifest-path rust/Cargo.toml --workspace
 ```
 
 `rust/tests/test_peer.rs` runs the real bridge with local TCP/UDP fixtures,
@@ -37,11 +36,12 @@ These tests need neither internet nor a phone, and change no routes.
 Android build on this Fedora installation (JDK 21 is already installed):
 
 ```sh
-JAVA_HOME=/opt/jbr-21 ./android/gradlew -p android :app:testDebugUnitTest :app:assembleDebug -Ptarget-platform=android-arm64 --console=plain
+bash scripts/build.sh debug   # builds the native library, then runs Gradle
+./android/gradlew -p android :app:testDebugUnitTest --console=plain
 ```
 
 Elsewhere use your installed JDK 21 path. No global Java configuration is changed.
-APK: `build/app/outputs/flutter-apk/app-debug.apk`.
+APK: `build/app/outputs/apk/debug/app-debug.apk`.
 
 The companion host `bridge_launcher --config PATH` reads a JSON file using the
 existing settings keys: `privateKey`, `address`, `peerPublicKey`, `endpoint`,
@@ -230,7 +230,7 @@ successful tunnel handshake.
 
 ## 7. Production lifecycle checks before router cutover
 
-- Close the Flutter Activity normally: tunnel checks should still pass, and the
+- Close the app normally: tunnel checks should still pass, and the
   notification should remain. Reopening should attach to the same service.
 - Turn the screen off and repeat checks after several minutes.
 - Disconnect in the app or notification: tunnel traffic must stop. Reconnect and
@@ -239,7 +239,7 @@ successful tunnel handshake.
   networks. New checks should pass after handshake recovery.
 - When prepared for the temporary USB/internet interruption, reboot and unlock
   the phone. The boot receiver loads saved config and starts the native service
-  without opening Flutter. Encrypted settings are read after unlock; pre-unlock
+  without opening the app. Encrypted settings are read after unlock; pre-unlock
   Direct Boot is not implemented. Android force-stop is different from closing
   the Activity and can suppress boot/background startup until the app is opened.
 - In battery optimisation settings, exempt CellBridge if needed for your device's
@@ -259,7 +259,7 @@ Verified on Fedora during implementation:
   packet loss/replay, DNS validation, CLI key-file protection and subprocess use.
 - Android unit tests and arm64 APK build pass with JDK 21; JNI exports are present
   in the packaged library.
-- Flutter unit/widget tests and static analysis pass.
+- App unit tests and static analysis pass.
 
 Physical Pixel 5a verification now establishes Wi-Fi WireGuard handshake with
 the Fedora peer, the release SIM-free test button's success/timeout paths, and

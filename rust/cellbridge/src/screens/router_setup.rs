@@ -73,6 +73,36 @@ impl Setup {
     }
 }
 
+/// What starting a setup needs.
+pub struct BeginInput {
+    pub host: String,
+    pub port: u16,
+    pub username: String,
+    pub password: String,
+    pub priority: u8,
+    /// The person's pick when the router offered one; the core remembers it for retries.
+    pub choice: Option<String>,
+    /// The phone's key so far: this setup's, else the saved config's.
+    pub existing_key: Option<String>,
+}
+
+/// Makes sure the phone has a key (kept across retries), saves it before the
+/// router is touched, and starts the job. The address travels apart from the request.
+pub fn begin(platform: &dyn crate::platform::Platform, input: BeginInput) -> Result<Started, String> {
+    let private_key = input.existing_key.filter(|k| !k.is_empty()).or_else(|| platform.identity().filter(|k| !k.is_empty()))
+        .unwrap_or_else(|| cellbridge_core::generate_keypair().private_key);
+    let public_key = cellbridge_core::derive_public_key(private_key.clone())?;
+    // Durable before the router is changed: a retry after a restart uses the same peer.
+    platform.save_identity(&private_key)?;
+    let pin = platform.host_pin(&format!("{}:{}", input.host, input.port));
+    let request = serde_json::json!({
+        "username": input.username, "password": input.password, "priority": input.priority,
+        "phonePublicKey": public_key, "expectedFingerprint": pin, "phoneChoice": input.choice,
+    });
+    platform.router_setup_start(&input.host, input.port, &request.to_string())?;
+    Ok(Started { private_key, public_key })
+}
+
 pub fn parse_offer(value: &Value) -> Offer {
     let options = value["options"].as_array().map(|list| list.iter().map(|o| PhoneOption {
         choice: o["choice"].as_str().unwrap_or("new").into(),
@@ -131,7 +161,12 @@ impl App {
         let saved = self.setup.saved.take();
         self.screens.retain(|s| *s != Screen::RouterSetup);
         match saved {
-            Some(config) => { self.config = Some(config); self.say("Router set up") }
+            Some(config) => {
+                // Started from Advanced: its form shows the new settings.
+                if self.screen() == Screen::Advanced { self.advanced = crate::screens::advanced::Advanced::from_config(Some(&config)); }
+                self.config = Some(config);
+                self.say("Router set up")
+            }
             None => Task::none(),
         }
     }
@@ -183,20 +218,8 @@ impl App {
         let (host, port, username, password, priority) = (s.host.trim().to_string(), s.port.trim().parse::<u16>().unwrap_or(22), s.username.trim().to_string(), s.password.clone(), s.priority);
         let existing = s.private_key.clone().or_else(|| self.config.as_ref().map(|c| c.private_key.clone()));
         let platform = self.platform.clone();
-        blocking(move || -> Result<Started, String> {
-            let private_key = existing.filter(|k| !k.is_empty()).or_else(|| platform.identity().filter(|k| !k.is_empty()))
-                .unwrap_or_else(|| cellbridge_core::generate_keypair().private_key);
-            let public_key = cellbridge_core::derive_public_key(private_key.clone())?;
-            // Durable before the router is changed: a retry after a restart uses the same peer.
-            platform.save_identity(&private_key)?;
-            let pin = platform.host_pin(&format!("{host}:{port}"));
-            let request = serde_json::json!({
-                "username": username, "password": password, "priority": priority,
-                "phonePublicKey": public_key, "expectedFingerprint": pin, "phoneChoice": choice,
-            });
-            platform.router_setup_start(&host, port, &request.to_string())?;
-            Ok(Started { private_key, public_key })
-        }, move |r| Message::RsStarted(generation, r))
+        let input = BeginInput { host, port, username, password, priority, choice, existing_key: existing };
+        blocking(move || begin(platform.as_ref(), input), move |r| Message::RsStarted(generation, r))
     }
 
     fn started(&mut self, generation: u64, result: Result<Started, String>) -> Task<Message> {

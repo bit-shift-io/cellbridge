@@ -3,6 +3,7 @@
 use crate::app::{App, Screen};
 use crate::message::{Field, LoginField, Message, Started};
 use crate::screens::home::state_label;
+use crate::platform::Platform;
 use crate::test_support::{Fake, KEY, PEER};
 use cellbridge_core::BridgeState;
 use std::sync::Arc;
@@ -345,4 +346,194 @@ fn toasts_clear_only_when_their_own_timer_fires() {
     let latest = a.toast_generation;
     run(&mut a, Message::ToastExpired(latest));
     assert!(a.toast.is_none());
+}
+
+#[test]
+fn a_denied_permission_stops_before_setup_opens_and_offers_app_settings() {
+    let fake = Fake::with_config();
+    *fake.permission.lock().unwrap() = Some("Grant precise location permission".into());
+    let (mut a, _) = app(fake);
+    run(&mut a, Message::StartRouterSetup);
+    for _ in 0..60 { run(&mut a, Message::Tick); }
+    assert_eq!(a.screen(), Screen::Home);
+    assert!(a.permission_wait.is_none());
+    let toast = a.toast.as_ref().unwrap();
+    assert_eq!(toast.text, "Grant precise location permission");
+    assert_eq!(toast.action.as_ref().unwrap().0, "Open app settings");
+}
+
+#[test]
+fn router_setup_from_advanced_also_needs_the_permission_and_refreshes_the_form() {
+    let fake = Fake::with_config();
+    *fake.permission.lock().unwrap() = Some("missing".into());
+    let (mut a, fake) = app(fake);
+    run(&mut a, Message::OpenAdvanced);
+    run(&mut a, Message::StartRouterSetup);
+    assert_eq!(a.screen(), Screen::Advanced, "not opened until allowed");
+    *fake.permission.lock().unwrap() = Some("ready".into());
+    run(&mut a, Message::Tick);
+    assert_eq!(a.screen(), Screen::RouterSetup);
+    a.setup.saved = Some(crate::test_support::config());
+    a.setup.private_key = Some(KEY.into());
+    run(&mut a, Message::RsFinish);
+    assert_eq!(a.screen(), Screen::Advanced);
+    assert_eq!(a.advanced.endpoint, "192.168.1.1:51820");
+}
+
+#[test]
+fn cancelling_setup_with_nothing_saved_leaves_the_get_started_view() {
+    let (mut a, _) = app(Fake::new());
+    run(&mut a, Message::StartRouterSetup);
+    run(&mut a, Message::RsFinish);
+    assert_eq!(a.screen(), Screen::Home);
+    assert!(a.show_get_started());
+}
+
+#[test]
+fn the_form_refuses_to_save_while_the_bridge_runs() {
+    let (mut a, fake) = app(Fake::with_config());
+    run(&mut a, Message::OpenAdvanced);
+    fake.set_state(BridgeState::Connected, None);
+    run(&mut a, Message::Tick);
+    run(&mut a, Message::SaveAdvanced);
+    assert!(!fake.called("save_config"));
+    assert_eq!(a.toast.as_ref().unwrap().text, "Disconnect the bridge before editing the configuration.");
+}
+
+#[test]
+fn a_test_result_for_an_older_form_is_dropped_and_a_new_edit_clears_a_shown_one() {
+    let (mut a, _) = app(Fake::with_config());
+    run(&mut a, Message::OpenAdvanced);
+    run(&mut a, Message::TestConnection);
+    assert!(a.advanced.testing);
+    run(&mut a, Message::AdvInput(Field::Endpoint, "10.0.0.1:51820".into()));
+    run(&mut a, Message::TestDone(Ok(())));
+    assert!(a.advanced.test_result.is_none() && !a.advanced.testing);
+    run(&mut a, Message::TestConnection);
+    run(&mut a, Message::TestDone(Ok(())));
+    assert!(a.advanced.test_result.as_deref().unwrap().starts_with("Authenticated"));
+    run(&mut a, Message::AdvInput(Field::Mtu, "1400".into()));
+    assert!(a.advanced.test_result.is_none());
+}
+
+#[test]
+fn a_malformed_private_key_gets_a_neutral_hint_and_a_good_one_derives_the_public_key() {
+    let (mut a, _) = app(Fake::new());
+    run(&mut a, Message::OpenAdvanced);
+    run(&mut a, Message::AdvInput(Field::PrivateKey, "junk".into()));
+    assert_eq!(a.advanced.hint, "Enter a valid private key to see its public key.");
+    assert!(a.advanced.public_key.is_empty());
+    // RFC 7748 test vector: this private key has a well-known public key.
+    run(&mut a, Message::AdvInput(Field::PrivateKey, "dwdtCnMYpX08FsFyUbJmRd9ML4frwJkqsXf7pR25LCo=".into()));
+    assert_eq!(a.advanced.public_key, "hSDwCYkwp1R0i33ctD73Wg2/Og0mOBr066SpjqqbTmo=");
+    assert_eq!(a.advanced.hint, "Add this as the peer on your router.");
+}
+
+fn pasted_with_private(private: &str, public: &str) -> String {
+    format!(r#"CELLBRIDGE1:{{"address":"10.10.10.2/24","peerPublicKey":"{PEER}","endpoint":"192.168.8.1:51820","mtu":1420,"phonePublicKey":"{public}","phonePrivateKey":"{private}"}}"#)
+}
+
+#[test]
+fn pasted_setup_with_a_phone_key_fills_it_asks_before_replacing_a_different_one_and_not_for_the_same() {
+    let pair = cellbridge_core::generate_keypair();
+    let text = pasted_with_private(&pair.private_key, &pair.public_key);
+    // No key yet: loaded straight in.
+    let (mut a, _) = app(Fake::new());
+    run(&mut a, Message::OpenAdvanced);
+    run(&mut a, Message::PasteOpen);
+    run(&mut a, Message::PasteInput(text.clone()));
+    run(&mut a, Message::PasteUse);
+    assert_eq!(a.advanced.private_key, pair.private_key);
+    assert_eq!(a.advanced.public_key, pair.public_key);
+    // The same key again: no question.
+    run(&mut a, Message::PasteOpen);
+    run(&mut a, Message::PasteInput(text.clone()));
+    run(&mut a, Message::PasteUse);
+    assert!(a.advanced.confirm_overwrite.is_none());
+    // A different key: asks, and No keeps the current one.
+    a.advanced.private_key = KEY.into();
+    run(&mut a, Message::PasteOpen);
+    run(&mut a, Message::PasteInput(text));
+    run(&mut a, Message::PasteUse);
+    assert!(a.advanced.confirm_overwrite.is_some());
+    run(&mut a, Message::OverwriteKeys(false));
+    assert_eq!(a.advanced.private_key, KEY);
+    let _ = a.view();
+}
+
+#[test]
+fn a_pair_that_does_not_match_is_refused() {
+    let pair = cellbridge_core::generate_keypair();
+    let other = cellbridge_core::generate_keypair();
+    let (mut a, _) = app(Fake::new());
+    run(&mut a, Message::OpenAdvanced);
+    run(&mut a, Message::PasteOpen);
+    run(&mut a, Message::PasteInput(pasted_with_private(&pair.private_key, &other.public_key)));
+    run(&mut a, Message::PasteUse);
+    assert!(a.advanced.private_key.is_empty());
+    assert_eq!(a.toast.as_ref().unwrap().text, "That is not a CellBridge setup code.");
+}
+
+#[test]
+fn begin_keeps_the_same_identity_on_retry_and_sends_the_address_apart_from_the_request() {
+    use crate::screens::router_setup::{BeginInput, begin};
+    let fake = Fake::new();
+    let input = |existing: Option<String>, choice: Option<&str>| BeginInput {
+        host: "192.168.8.1".into(), port: 22, username: "root".into(), password: "pw".into(), priority: 3,
+        choice: choice.map(str::to_string), existing_key: existing,
+    };
+    let first = begin(&fake, input(None, None)).unwrap();
+    assert_eq!(fake.identity().unwrap(), first.private_key, "saved before the router is touched");
+    let again = begin(&fake, input(Some(first.private_key.clone()), None)).unwrap();
+    assert_eq!(again.public_key, first.public_key, "a retry reuses this phone");
+    // The identity saved earlier is reused even with no key in hand (an app restart).
+    let restarted = begin(&fake, input(None, Some("wg1"))).unwrap();
+    assert_eq!(restarted.public_key, first.public_key);
+    let call = fake.calls.lock().unwrap().iter().rev().find(|c| c.starts_with("router_setup_start")).unwrap().clone();
+    let (head, json) = call.split_once(":22:").unwrap();
+    assert_eq!(head, "router_setup_start:192.168.8.1");
+    let request: serde_json::Value = serde_json::from_str(json).unwrap();
+    assert_eq!(request["phoneChoice"], "wg1");
+    assert_eq!(request["priority"], 3);
+    assert!(request.get("host").is_none() && request.get("port").is_none());
+}
+
+#[test]
+fn a_known_host_key_pin_is_sent_with_the_request() {
+    use crate::screens::router_setup::{BeginInput, begin};
+    let fake = Fake::new();
+    fake.save_host_pin("192.168.8.1:22", "SHA256:abc").unwrap();
+    begin(&fake, BeginInput { host: "192.168.8.1".into(), port: 22, username: "root".into(), password: "pw".into(), priority: 1, choice: None, existing_key: None }).unwrap();
+    let call = fake.calls.lock().unwrap().last().unwrap().clone();
+    assert!(call.contains("\"expectedFingerprint\":\"SHA256:abc\""), "{call}");
+}
+
+#[test]
+fn the_username_resets_to_root_and_the_password_clears_after_a_failure() {
+    let (mut a, fake) = setup_screen(Fake::with_config());
+    run(&mut a, Message::Login(LoginField::Username, "admin".into()));
+    a.setup.stage = "connecting".into();
+    snapshot(&mut a, &fake, r#"{"state":"error","logs":[],"error":"bad"}"#);
+    assert_eq!(a.setup.username, "root");
+    assert!(a.setup.password.is_empty());
+}
+
+#[test]
+fn a_full_router_disables_add_and_says_so() {
+    let (mut a, fake) = setup_screen(Fake::with_config());
+    a.setup.stage = "listingPhones".into();
+    let full = r#"{"state":"choosePhone","logs":[],"phoneOptions":{"defaultChoice":"wg1","full":true,"limit":8,"options":[
+      {"choice":"new","label":"","enabled":false},{"choice":"wg1","label":"Pixel","enabled":true,"priority":1,"suggestedPriority":1,"handshakeAgeSeconds":null}]}}"#;
+    snapshot(&mut a, &fake, full);
+    let offer = a.setup.offer.as_ref().unwrap();
+    assert!(offer.full && !offer.options[0].enabled);
+    assert_eq!(a.setup.choice, "wg1");
+    let _ = a.view();
+}
+
+#[test]
+fn the_data_use_notice_is_what_the_core_says() {
+    let (a, _) = setup_screen(Fake::with_config());
+    assert_eq!(a.setup.data_use_mb, cellbridge_core::router_setup_data_use_mb());
+    assert!(a.setup.data_use_mb > 0);
 }
