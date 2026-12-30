@@ -1,6 +1,19 @@
 [workspace]
 resolver = "2"
-members = ["cellbridge_core"]
+members = ["cellbridge_core", "cellbridge"]
+
+[workspace.package]
+version = "2026.12.0"
+
+[patch.crates-io]
+android-activity = { git = "https://github.com/Santuzius/android-activity", tag = "iced_android-v0.1.1" }
 
 [profile.release]
 strip = "debuginfo"
+
+# A debug install is still used on device; optimise dependencies there.
+[profile.dev.package."*"]
+opt-level = 3
+
+[profile.dev]
+opt-level = 1

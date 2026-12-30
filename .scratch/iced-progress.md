@@ -2,3 +2,4 @@
 Task 1: complete (cargo test --workspace: 127 core + integration pass)
 Task 2: complete (settings tests 13 pass)
 Task 3: complete (20 tests)
+Task 4: complete (11 tests)
