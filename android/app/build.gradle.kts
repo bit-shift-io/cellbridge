@@ -1,8 +1,19 @@
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     // The Flutter Gradle Plugin must be applied after the Android and Kotlin Gradle plugins.
     id("dev.flutter.flutter-gradle-plugin")
 }
+
+// The shared test-phone key is committed at android/keystore/ so every PC signs
+// identically; `android/keystore.properties` supplies it. Adapted from
+// qlaunch/pige (bitshift, MIT).
+val keystoreProperties = Properties().apply {
+    val file = rootProject.file("keystore.properties")
+    if (file.exists()) file.inputStream().use { load(it) }
+}
+val hasSharedKey = keystoreProperties.getProperty("storeFile") != null
 
 android {
     buildFeatures { buildConfig = true }
@@ -30,11 +41,36 @@ android {
         versionName = flutter.versionName
     }
 
+    signingConfigs {
+        if (hasSharedKey) {
+            create("shared") {
+                storeFile = rootProject.file(keystoreProperties.getProperty("storeFile"))
+                storePassword = keystoreProperties.getProperty("storePassword")
+                keyAlias = keystoreProperties.getProperty("keyAlias")
+                keyPassword = keystoreProperties.getProperty("keyPassword")
+            }
+        }
+    }
+
     buildTypes {
+        // Sign development builds with the shared key too, so installs from
+        // different machines replace one another instead of failing with a
+        // signature mismatch. The first install after switching keys needs an
+        // uninstall because the old APK used the local debug key.
+        debug {
+            signingConfig = if (hasSharedKey) {
+                signingConfigs.getByName("shared")
+            } else {
+                signingConfigs.getByName("debug")
+            }
+        }
         release {
-            // TODO: Add your own signing config for the release build.
-            // Signing with the debug keys for now, so `flutter run --release` works.
-            signingConfig = signingConfigs.getByName("debug")
+            // A missing keystore.properties falls back to the local debug key.
+            signingConfig = if (hasSharedKey) {
+                signingConfigs.getByName("shared")
+            } else {
+                signingConfigs.getByName("debug")
+            }
         }
     }
 

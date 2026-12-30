@@ -12,3 +12,8 @@ GeneratedPluginRegistrant.java
 key.properties
 **/*.keystore
 **/*.jks
+
+# The shared test-phone key is committed on purpose so every PC signs
+# identically (see android/keystore.properties).
+!keystore/cellbridge-release.jks
+!keystore.properties
