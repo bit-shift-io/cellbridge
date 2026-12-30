@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Screen { Home, Settings, HomeWifi, Advanced, RouterSetup, Diagnostics }
+pub enum Screen { Home, Settings, HomeWifi, Advanced, RouterSetup, Phones, Diagnostics }
 
 /// A short message, optionally with one button.
 #[derive(Clone)]
@@ -29,6 +29,9 @@ pub struct App {
     pub scale: f32,
     /// Ticks spent waiting for the person to answer the permission prompt.
     pub permission_wait: Option<u32>,
+    /// The screen to open once the Wi-Fi permission is granted.
+    pub permission_target: Screen,
+    pub phones: crate::screens::phones::Phones,
     pub settings_summary: String,
     pub home_wifi: HomeWifi,
     pub advanced: Advanced,
@@ -57,7 +60,7 @@ impl App {
         let (status, stats) = platform.bridge_state();
         let mut app = Self {
             platform, screens: vec![Screen::Home], config, status, stats, busy: false, action_error: None,
-            toast: None, toast_generation: 0, insets: Insets::default(), scale: 1.0, permission_wait: None,
+            toast: None, toast_generation: 0, insets: Insets::default(), scale: 1.0, permission_wait: None, permission_target: Screen::RouterSetup, phones: Default::default(),
             settings_summary: String::new(), home_wifi: HomeWifi::default(), advanced: Advanced::default(),
             setup: Setup::default(), diagnostics: Diagnostics::default(),
         };
@@ -97,6 +100,7 @@ impl App {
             Message::OpenAdvanced => { self.open_advanced(); Task::none() }
             Message::OpenDiagnostics => { self.diagnostics = Diagnostics::default(); self.push(Screen::Diagnostics); Task::none() }
             Message::StartRouterSetup => self.start_router_setup(),
+            Message::OpenPhones => self.start_gated(Screen::Phones),
             Message::Connect => self.connect(),
             Message::Disconnect => self.disconnect(),
             Message::BridgeDone(connecting, result) => self.bridge_done(connecting, result),
@@ -114,6 +118,9 @@ impl App {
             | Message::TestConnection | Message::TestDone(_) | Message::PasteOpen | Message::PasteInput(_) | Message::PasteUse
             | Message::PasteCancel | Message::OverwriteKeys(_) => self.update_advanced(message),
             Message::CheckCellular | Message::CellularDone(_) | Message::BatterySettings => self.update_diagnostics(message),
+            Message::PhLogin(..) | Message::PhReveal | Message::PhLoad | Message::PhStarted(..) | Message::PhPoll | Message::PhSnapshot(..)
+            | Message::PhTrust(_) | Message::PhEdit(_) | Message::PhName(_) | Message::PhPriority(_) | Message::PhEditCancel
+            | Message::PhSave | Message::PhRepair(_) => self.update_phones(message),
             _ => self.update_setup(message),
         }
     }
@@ -137,7 +144,7 @@ impl App {
         self.stats = stats;
         if let Some(waited) = self.permission_wait {
             match self.platform.wifi_permission().as_deref() {
-                None | Some("ready") => { self.permission_wait = None; self.open_setup_screen(); }
+                None | Some("ready") => { self.permission_wait = None; self.open_gated_screen(); }
                 Some(missing) if waited + 1 >= PERMISSION_TICKS => {
                     self.permission_wait = None;
                     let missing = missing.to_string();
@@ -156,6 +163,7 @@ impl App {
         match self.screen() {
             Screen::Home => { iced_android::move_to_background(); Task::none() }
             Screen::RouterSetup => self.leave_setup(),
+            Screen::Phones => self.leave_phones(),
             Screen::Advanced if self.advanced.paste.is_some() || self.advanced.confirm_overwrite.is_some() => {
                 self.advanced.paste = None; self.advanced.confirm_overwrite = None; Task::none()
             }
@@ -193,12 +201,20 @@ impl App {
         Task::none()
     }
 
-    fn start_router_setup(&mut self) -> Task<Message> {
+    /// Opens what the person asked for once the router's Wi-Fi may be used.
+    fn open_gated_screen(&mut self) {
+        match self.permission_target { Screen::Phones => self.open_phones_screen(), _ => self.open_setup_screen() }
+    }
+
+    fn start_router_setup(&mut self) -> Task<Message> { self.start_gated(Screen::RouterSetup) }
+
+    fn start_gated(&mut self, target: Screen) -> Task<Message> {
+        self.permission_target = target;
         if self.status.state != BridgeState::Idle {
-            return self.say("Disconnect the bridge before router setup.");
+            return self.say(if target == Screen::Phones { "Disconnect the bridge before managing router phones." } else { "Disconnect the bridge before router setup." });
         }
         match self.platform.wifi_permission().as_deref() {
-            None | Some("ready") => { self.open_setup_screen(); Task::none() }
+            None | Some("ready") => { self.open_gated_screen(); Task::none() }
             Some(_) => { self.platform.request_wifi_permission(); self.permission_wait = Some(0); Task::none() }
         }
     }

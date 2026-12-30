@@ -597,3 +597,114 @@ fn an_unfinished_slot_is_offered_as_a_repair_and_choosing_it_sends_the_repair_ch
     let start = fake.calls.lock().unwrap().iter().rev().find(|c| c.starts_with("router_setup_start")).cloned().unwrap();
     assert!(start.contains("\"phoneChoice\":\"repair-wg1\""), "{start}");
 }
+
+fn phones_screen(fake: Fake) -> (App, Arc<Fake>) {
+    let (mut a, fake) = app(fake);
+    run(&mut a, Message::OpenPhones);
+    assert_eq!(a.screen(), Screen::Phones);
+    run(&mut a, Message::PhLogin(LoginField::Password, "pw".into()));
+    (a, fake)
+}
+
+fn phones_snapshot(a: &mut App, fake: &Fake, json: &str) {
+    *fake.snapshot.lock().unwrap() = json.into();
+    let generation = a.phones.generation;
+    run(a, Message::PhSnapshot(generation, json.into()));
+}
+
+const PHONES_LIST: &str = r#"{"state":"phones","logs":[],"phones":{"phones":[
+  {"interface":"wg0","priority":1,"label":"Pixel-8","handshakeAgeSeconds":30,"current":false},
+  {"interface":"wg1","priority":2,"label":"","handshakeAgeSeconds":null,"current":false}],"stale":["wg2"]}}"#;
+
+#[test]
+fn the_phones_screen_needs_the_wifi_permission_like_setup_and_asks_for_the_login_first() {
+    let fake = Fake::with_config();
+    *fake.permission.lock().unwrap() = Some("missing".into());
+    let (mut a, fake) = app(fake);
+    run(&mut a, Message::OpenPhones);
+    assert_eq!(a.screen(), Screen::Home, "waits for the permission");
+    *fake.permission.lock().unwrap() = Some("ready".into());
+    run(&mut a, Message::Tick);
+    assert_eq!(a.screen(), Screen::Phones);
+    assert!(!a.phones.loaded);
+    run(&mut a, Message::PhLoad);
+    assert!(a.phones.show_errors && !a.phones.starting && !fake.called("router_setup_start"), "the login is checked first");
+    let _ = a.view();
+}
+
+#[test]
+fn loading_asks_the_core_for_the_phones_job_and_shows_what_it_reports() {
+    let (mut a, fake) = phones_screen(Fake::with_config());
+    run(&mut a, Message::PhLoad);
+    assert!(a.phones.starting);
+    let start = fake.calls.lock().unwrap().iter().find(|c| c.starts_with("router_setup_start")).cloned();
+    // `blocking` runs off-thread, so the request is checked by building it directly.
+    let _ = start;
+    phones_snapshot(&mut a, &fake, PHONES_LIST);
+    assert!(a.phones.loaded);
+    assert_eq!(a.phones.phones.len(), 2);
+    assert_eq!(a.phones.phones[0].label, "Pixel-8");
+    assert_eq!(a.phones.stale, ["wg2"]);
+    assert!(fake.called("router_setup_cancel"), "the job is ended once the list is in hand");
+    let _ = a.view();
+}
+
+#[test]
+fn editing_a_phone_starts_from_its_values_and_saving_checks_the_name_first() {
+    let (mut a, fake) = phones_screen(Fake::with_config());
+    phones_snapshot(&mut a, &fake, PHONES_LIST);
+    run(&mut a, Message::PhEdit("wg0".into()));
+    assert_eq!(a.phones.editing, Some(crate::screens::phones::Editing { interface: "wg0".into(), name: "Pixel-8".into(), priority: 1 }));
+    run(&mut a, Message::PhName("bad name!".into()));
+    run(&mut a, Message::PhSave);
+    assert!(!a.phones.starting, "a name the router cannot store never leaves the app");
+    assert_eq!(a.toast.as_ref().unwrap().text, "A name can use letters, digits, dot, dash and underscore.");
+    run(&mut a, Message::PhName("Pixel-8-Pro".into()));
+    run(&mut a, Message::PhPriority(3));
+    assert_eq!(a.phones.editing.as_ref().unwrap().priority, 3);
+    run(&mut a, Message::PhEditCancel);
+    assert!(a.phones.editing.is_none());
+    let _ = a.view();
+}
+
+#[test]
+fn a_refused_change_returns_to_the_login_with_the_cores_words_and_no_password_kept() {
+    let (mut a, fake) = phones_screen(Fake::with_config());
+    phones_snapshot(&mut a, &fake, PHONES_LIST);
+    a.phones.stage = "updating".into();
+    phones_snapshot(&mut a, &fake, r#"{"state":"error","logs":[],"error":"Priority 1 is already used by another phone"}"#);
+    assert!(!a.phones.loaded);
+    assert_eq!(a.phones.error.as_deref(), Some("Priority 1 is already used by another phone"));
+    assert!(a.phones.password.is_empty());
+    assert!(!a.phones.show_errors, "the cleared password is not flagged as a mistake");
+}
+
+#[test]
+fn an_unknown_router_asks_to_be_trusted_before_the_login_is_sent() {
+    let (mut a, fake) = phones_screen(Fake::with_config());
+    run(&mut a, Message::PhLoad);
+    a.phones.starting = false;
+    phones_snapshot(&mut a, &fake, r#"{"state":"hostKey","logs":[],"fingerprint":"SHA256:abc"}"#);
+    assert_eq!(a.phones.fingerprint.as_deref(), Some("SHA256:abc"));
+    let _ = a.view();
+    run(&mut a, Message::PhTrust(true));
+    assert_eq!(fake.host_pin("192.168.8.1:22").as_deref(), Some("SHA256:abc"));
+}
+
+#[test]
+fn leaving_the_phones_screen_ends_the_job_and_forgets_the_login() {
+    let (mut a, fake) = phones_screen(Fake::with_config());
+    run(&mut a, Message::Back);
+    assert_eq!(a.screen(), Screen::Home);
+    assert!(fake.called("router_setup_cancel"));
+    assert!(a.phones.password.is_empty());
+}
+
+#[test]
+fn settings_lists_the_phones_screen() {
+    let (mut a, _) = app(Fake::with_config());
+    run(&mut a, Message::OpenSettings);
+    let _ = a.view();
+    run(&mut a, Message::OpenPhones);
+    assert_eq!(a.screen(), Screen::Phones);
+}

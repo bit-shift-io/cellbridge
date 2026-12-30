@@ -28,6 +28,7 @@ impl App {
         };
         let mut list = column![
             item(icons::ROUTER, "Router", self.settings_summary.clone(), Message::StartRouterSetup),
+            item(icons::ROUTER, "Phones on this router", "See, rename and reorder phones; repair a slot".into(), Message::OpenPhones),
             item(icons::WIFI, "Home Wi-Fi", "Which networks count as home".into(), Message::OpenHomeWifi),
             item(icons::TUNE, "Advanced", "Keys, endpoint, pasted setup, connection test".into(), Message::OpenAdvanced),
         ];

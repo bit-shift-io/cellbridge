@@ -2,6 +2,7 @@ pub mod advanced;
 pub mod diagnostics;
 pub mod home;
 pub mod home_wifi;
+pub mod phones;
 pub mod router_setup;
 pub mod settings;
 

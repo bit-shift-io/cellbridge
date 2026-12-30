@@ -42,6 +42,7 @@ impl App {
             Screen::HomeWifi => self.view_home_wifi(),
             Screen::Advanced => self.view_advanced(),
             Screen::RouterSetup => self.view_setup(),
+            Screen::Phones => self.view_phones(),
             Screen::Diagnostics => self.view_diagnostics(),
         }
     }
@@ -58,6 +59,9 @@ impl App {
         ];
         if self.screen() == Screen::RouterSetup && self.setup.is_busy() {
             subs.push(iced::time::every(Duration::from_millis(400)).map(|_| Message::RsPoll));
+        }
+        if self.screen() == Screen::Phones && self.phones.is_busy() {
+            subs.push(iced::time::every(Duration::from_millis(400)).map(|_| Message::PhPoll));
         }
         Subscription::batch(subs)
     }
