@@ -1,6 +1,7 @@
-use super::{gap, muted, page};
+use super::{muted, page};
 use crate::app::App;
-use crate::components::{ButtonVariant, button, button_maybe, text_field};
+use crate::components::{ButtonVariant, action_card, button_maybe, card, footer_row, section_card, section_header, setting, text_field};
+use crate::icons;
 use crate::message::Message;
 use crate::theme;
 use iced::widget::column;
@@ -46,18 +47,19 @@ impl App {
     pub fn view_home_wifi(&self) -> Element<'_, Message> {
         let palette = theme::active();
         let h = &self.home_wifi;
-        let mut body = column![
+        let mut body = column![section_card("Home networks", setting(
             text_field("Home Wi-Fi names", &h.names, Message::HomeWifiInput),
-            muted("Comma-separated names; * matches any characters. Example: spud*, cabin. Blank allows no networks."),
-        ].spacing(palette.space.md);
+            "Comma-separated names; * matches any characters. Example: spud*, cabin. Blank allows no networks.",
+        ))].spacing(palette.space.md);
         if self.platform.wifi_permission().is_some() {
-            body = body.push(gap(palette.space.sm)).push(muted("Android requires location permission and Location enabled to read Wi-Fi names. Choose precise location and “Allow all the time” for automatic reconnection. No GPS tracking."))
-                .push(button("Allow home Wi-Fi detection", ButtonVariant::Text, Message::RequestWifiPermission));
+            body = body.push(section_header("Detection")).push(card(muted("Android requires location permission and Location enabled to read Wi-Fi names. Choose precise location and “Allow all the time” for automatic reconnection. No GPS tracking.")))
+                .push(action_card(icons::LOCATION_ON, "Allow home Wi-Fi detection", "Ask Android for the location permission", Some(Message::RequestWifiPermission)));
             if let Some(status) = self.platform.wifi_permission().filter(|s| s != "ready") {
-                body = body.push(muted(status)).push(button("Open app settings", ButtonVariant::Text, Message::OpenAppSettings));
+                body = body.push(card(muted(status)))
+                    .push(action_card(icons::SETTINGS, "Open app settings", "Change the permission in Android", Some(Message::OpenAppSettings)));
             }
         }
-        let save = button_maybe("Save", ButtonVariant::Filled, (h.loaded && !h.saving).then_some(Message::SaveHomeWifi));
+        let save = footer_row(vec![], vec![button_maybe("Save", ButtonVariant::Filled, (h.loaded && !h.saving).then_some(Message::SaveHomeWifi))]);
         page(self, "Home Wi-Fi", true, body.into(), Some(save))
     }
 }

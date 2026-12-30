@@ -2,10 +2,10 @@
 //! repair an unfinished slot. The core does the SSH and every check; this
 //! screen shows what it reports.
 
-use super::{gap, muted, page};
+use super::{muted, page};
 use crate::app::{App, Screen, blocking};
 use crate::icons;
-use crate::components::{ButtonVariant, Entry, Metrics, ReorderList, icon, button, button_maybe, icon_label_button, dialog, notice, password_field, spinner, styled_text, text_field};
+use crate::components::{ButtonVariant, Entry, Metrics, ReorderList, action_card, badge, button, button_maybe, card, dialog, footer_row, icon, icon_label_button, modal, notice, password_field, row_card, section_card, section_header, spinner, styled_text, text_field};
 use crate::message::{LoginField, Message};
 use crate::screens::router_setup::last_seen;
 use crate::theme::{self, TextRole};
@@ -247,35 +247,35 @@ impl App {
         let p = &self.phones;
         let mut body = column![].spacing(palette.space.md);
         if !p.loaded {
-            body = body.push(muted("Join the router’s Wi-Fi and sign in to see its phones. The login is used for this visit only and is not saved."))
-                .push(text_field("Router address", &p.host, |t| Message::PhLogin(LoginField::Host, t)))
-                .push(text_field("SSH port", &p.port, |t| Message::PhLogin(LoginField::Port, t)))
-                .push(text_field("SSH username", &p.username, |t| Message::PhLogin(LoginField::Username, t)))
-                .push(password_field("SSH password", &p.password, p.revealed, Message::PhReveal, |t| Message::PhLogin(LoginField::Password, t)));
+            body = body.push(section_card("Router login", column![
+                muted("Join the router’s Wi-Fi and sign in to see its phones. The login is used for this visit only and is not saved."),
+                text_field("Router address", &p.host, |t| Message::PhLogin(LoginField::Host, t)),
+                text_field("SSH port", &p.port, |t| Message::PhLogin(LoginField::Port, t)),
+                text_field("SSH username", &p.username, |t| Message::PhLogin(LoginField::Username, t)),
+                password_field("SSH password", &p.password, p.revealed, Message::PhReveal, |t| Message::PhLogin(LoginField::Password, t)),
+            ].spacing(palette.space.md)));
             if let (true, Some(e)) = (p.show_errors, p.missing()) { body = body.push(notice(e, true)); }
         } else {
-            body = body.push(muted("The phone at the top is used first. Drag a phone by its handle to change the order."));
+            body = body.push(section_header("Phones")).push(muted("The phone at the top is used first. Drag a phone by its handle to change the order."));
             let idle = !p.is_busy();
             let mut rows: Vec<Entry<'_, Message>> = Vec::new();
             for (place, row_data) in p.phones.iter().enumerate() {
                 let name = if row_data.label.is_empty() { "Unnamed phone".to_string() } else { row_data.label.clone() };
                 let content: Element<'_, Message> = if let Some(e) = p.editing.as_ref().filter(|e| e.interface == row_data.interface) {
-                    container(column![
-                        styled_text(format!("{} · editing", row_data.interface), palette.role(TextRole::TitleMedium), palette.on_surface),
+                    section_card(&format!("{} · editing", row_data.interface), column![
                         text_field("Name", &e.name, Message::PhName),
-                        row![button("Cancel", ButtonVariant::Text, Message::PhEditCancel), button_maybe("Save", ButtonVariant::Filled, idle.then_some(Message::PhSave))].spacing(palette.space.sm),
-                    ].spacing(palette.space.md)).padding(palette.space.md).width(Fill)
-                        .style(move |_| container::Style { background: Some(palette.surface_container.into()), border: iced::border::rounded(palette.radius.md), ..Default::default() }).into()
+                        footer_row(vec![button("Cancel", ButtonVariant::Text, Message::PhEditCancel)], vec![button_maybe("Save", ButtonVariant::Filled, idle.then_some(Message::PhSave))]),
+                    ].spacing(palette.space.md))
                 } else {
                     let this = if row_data.current { " · this device" } else { "" };
-                    row![
-                        container(icon(icons::DRAG_HANDLE, palette.metrics.icon_size, palette.on_surface_variant)).width(ROW_GRIP).center_x(ROW_GRIP),
+                    container(row_card(row![
+                        container(icon(icons::DRAG_HANDLE, palette.metrics.icon_size, palette.on_surface_variant)).width(ROW_GRIP - palette.space.md).center_x(ROW_GRIP - palette.space.md),
                         column![
-                            styled_text(format!("{}. {name}{this}", place + 1), palette.role(TextRole::BodyLarge), palette.on_surface),
+                            styled_text(format!("{}. {name}{this}", place + 1), palette.role(TextRole::TitleMedium), palette.on_surface),
                             muted(format!("{} · {}", row_data.interface, last_seen(row_data.age_seconds))),
                         ].spacing(palette.space.xxs).width(Fill),
-                        button_maybe("Edit", ButtonVariant::Tonal, idle.then(|| Message::PhEdit(row_data.interface.clone()))),
-                    ].align_y(iced::Alignment::Center).spacing(palette.space.md).height(ROW_HEIGHT).into()
+                        icon_label_button(icons::EDIT, "Edit", ButtonVariant::Tonal, idle.then(|| Message::PhEdit(row_data.interface.clone()))),
+                    ].align_y(iced::Alignment::Center).spacing(palette.space.md))).height(ROW_HEIGHT).into()
                 };
                 rows.push(Entry { id: row_data.interface.clone(), content });
             }
@@ -286,35 +286,36 @@ impl App {
                 let metrics = Metrics { row_height: ROW_HEIGHT, gap: ROW_GAP, grip_width: ROW_GRIP, scrollable_top: palette.metrics.app_bar_height };
                 body = body.push(ReorderList::new(rows, metrics, Message::PhDrop));
             }
+            if !p.stale.is_empty() { body = body.push(section_header("Needs repair")); }
             for slot in &p.stale {
-                body = body.push(row![
-                    column![
-                        styled_text(format!("{slot} · unfinished setup"), palette.role(TextRole::BodyLarge), palette.on_surface),
-                        muted("An earlier setup was cut short. Repair removes the half-made slot so a phone can be added."),
-                    ].spacing(palette.space.xxs).width(Fill),
-                    button_maybe("Repair", ButtonVariant::Outlined, (!p.is_busy()).then(|| Message::PhRepair(slot.clone()))),
-                ].align_y(iced::Alignment::Center).spacing(palette.space.md));
+                body = body.push(card(column![
+                    row![
+                        badge(icons::WARNING),
+                        column![
+                            styled_text(format!("{slot} · unfinished setup"), palette.role(TextRole::TitleMedium), palette.on_surface),
+                            muted("An earlier setup was cut short. Repair removes the half-made slot so a phone can be added."),
+                        ].spacing(palette.space.xxs).width(Fill),
+                    ].spacing(palette.space.md).align_y(iced::Alignment::Center),
+                    footer_row(vec![], vec![icon_label_button(icons::BUILD, "Repair", ButtonVariant::Tonal, (!p.is_busy()).then(|| Message::PhRepair(slot.clone())))]),
+                ].spacing(palette.space.md)));
             }
-            if p.phones.is_empty() && p.stale.is_empty() { body = body.push(muted("No phones are registered on this router yet.")); }
+            if p.phones.is_empty() && p.stale.is_empty() { body = body.push(card(muted("No phones are registered on this router yet."))); }
             // This device is not on the router: setup is one tap away.
             if !p.phones.iter().any(|r| r.current) && p.phones.len() < 8 {
-                body = body.push(gap(palette.space.sm)).push(muted("This device is not on the router yet."))
-                    .push(icon_label_button(icons::ROUTER, "Add this device", ButtonVariant::Filled, (!p.is_busy()).then_some(Message::PhAddThisDevice)));
+                body = body.push(section_header("This device")).push(action_card(icons::ADD_CIRCLE, "Add this device", "It is not on the router yet. Register it as a phone.", (!p.is_busy()).then_some(Message::PhAddThisDevice)));
             }
         }
         if p.is_busy() { body = body.push(spinner()); }
         if let Some(e) = &p.error { body = body.push(notice(e.clone(), true)); }
-        let footer: Option<Element<'_, Message>> = (!p.loaded).then(|| row![
-            iced::widget::space::horizontal(),
-            button_maybe("Show phones", ButtonVariant::Filled, (!p.is_busy() && p.fingerprint.is_none()).then_some(Message::PhLoad)),
-        ].into());
+        let footer: Option<Element<'_, Message>> = (!p.loaded).then(|| footer_row(vec![],
+            vec![button_maybe("Show phones", ButtonVariant::Filled, (!p.is_busy() && p.fingerprint.is_none()).then_some(Message::PhLoad))]));
         let base = page(self, "Phones on this router", true, body.into(), footer);
         match &p.fingerprint {
-            Some(fp) if p.stage == "hostKey" => iced::widget::stack![base, container(container(dialog(
+            Some(fp) if p.stage == "hostKey" => modal(base, dialog(
                 "Connect to this router?",
                 muted(format!("SSH host fingerprint:\n\n{fp}\n\nThis identifies the router before your password is sent.")),
                 vec![button("Cancel", ButtonVariant::Text, Message::PhTrust(false)), button("Connect", ButtonVariant::Filled, Message::PhTrust(true))],
-            )).padding(palette.space.lg)).center(Fill).style(move |_| container::Style { background: Some(palette.scrim.into()), ..Default::default() })].into(),
+            )),
             _ => base,
         }
     }

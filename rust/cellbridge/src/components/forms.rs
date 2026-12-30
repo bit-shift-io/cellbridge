@@ -1,5 +1,4 @@
-use super::{icon, styled_text};
-use crate::icons;
+use super::styled_text;
 use crate::theme::{self, TextRole};
 use iced::widget::{column, container, row, space};
 use iced::{Element, Fill};
@@ -15,14 +14,19 @@ pub fn section_card<'a, M: 'a>(title: &str, content: impl Into<Element<'a, M>>) 
     }).into()
 }
 
-/// A label with a control after it.
-pub fn setting<'a, M: 'a>(label: &str, control: impl Into<Element<'a, M>>) -> Element<'a, M> {
+/// A control with its help line beneath it.
+pub fn setting<'a, M: 'a>(control: impl Into<Element<'a, M>>, help: impl Into<String>) -> Element<'a, M> {
     let palette = theme::active();
-    row![styled_text(label.to_string(), palette.role(TextRole::BodyLarge), palette.on_surface), space::horizontal(), control.into()]
-        .align_y(iced::Alignment::Center).spacing(palette.space.md).into()
+    column![control.into(), supporting_text(help)].spacing(palette.space.xs).width(Fill).into()
 }
 
-/// A navigation row: label, optional summary, chevron.
+/// The bottom bar of a form: secondary actions at the start, primary ones at the end.
+pub fn footer_row<'a, M: 'a>(start: Vec<Element<'a, M>>, end: Vec<Element<'a, M>>) -> Element<'a, M> {
+    let palette = theme::active();
+    row![].extend(start).push(space::horizontal()).extend(end).spacing(palette.space.sm).align_y(iced::Alignment::Center).into()
+}
+
+/// The small explanatory line under a control or group.
 pub fn supporting_text<'a, M: 'a>(text: impl Into<String>) -> Element<'a, M> {
     let palette = theme::active();
     styled_text(text, palette.role(TextRole::BodyMedium), palette.on_surface_variant)
@@ -41,5 +45,3 @@ pub fn notice<'a, M: 'a>(text: impl Into<String>, error: bool) -> Element<'a, M>
         .style(move |_| container::Style { background: Some(bg.into()), border: iced::border::rounded(palette.radius.md), ..Default::default() }).into()
 }
 
-#[allow(dead_code)]
-fn _chevron<'a, M: 'a>() -> Element<'a, M> { icon(icons::CHEVRON_RIGHT, 24.0, theme::active().on_surface_variant) }

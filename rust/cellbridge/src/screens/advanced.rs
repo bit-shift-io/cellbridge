@@ -1,14 +1,14 @@
 use super::{gap, muted, page};
 use crate::app::{App, Screen, blocking};
 use crate::icons;
-use crate::components::{ButtonVariant, icon_label_button, button, dialog, notice, password_field, text_field};
+use crate::components::{ButtonVariant, action_card, button, card, dialog, footer_row, icon_label_button, modal, notice, password_field, section_card, section_header, supporting_text, text_field};
 use crate::message::{Field, Message};
 use crate::theme;
 use cellbridge_core::settings::*;
 use cellbridge_core::setup_payload::{self, SetupPayload};
 use cellbridge_core::{BridgeConfig, BridgeState};
-use iced::widget::{column, container, row};
-use iced::{Element, Fill, Task};
+use iced::widget::column;
+use iced::{Element, Task};
 
 const HINT_EMPTY: &str = "Generate or paste a private key to show its public key.";
 const HINT_INVALID: &str = "Enter a valid private key to see its public key.";
@@ -220,52 +220,49 @@ impl App {
                 _ => gap(0.0),
             }
         };
+        let gap = palette.space.md;
         let mut form = column![
-            icon_label_button(icons::ROUTER, "Set up router over Wi-Fi", ButtonVariant::Filled, Some(Message::StartRouterSetup)),
-            icon_label_button(icons::CONTENT_PASTE, "Paste router setup", ButtonVariant::Tonal, Some(Message::PasteOpen)),
-            password_field("Private key", &a.private_key, a.revealed, Message::ToggleReveal, |t| Message::AdvInput(Field::PrivateKey, t)),
-            err(0),
-            icon_label_button(icons::VPN_KEY, "Generate key pair", ButtonVariant::Outlined, Some(Message::Generate)),
-            text_field("Phone public key", &a.public_key, |_| Message::Tick),
-            muted(a.hint.clone()),
-            icon_label_button(icons::CONTENT_COPY, "Copy public key", ButtonVariant::Text, (!a.public_key.is_empty()).then_some(Message::CopyPublicKey)),
-            text_field("Address (CIDR, e.g. 10.7.0.2/24)", &a.address, |t| Message::AdvInput(Field::Address, t)),
-            err(1),
-            text_field("Peer public key", &a.peer_key, |t| Message::AdvInput(Field::PeerKey, t)),
-            err(2),
-            text_field("Preshared key (optional)", &a.preshared_key, |t| Message::AdvInput(Field::PresharedKey, t)),
-            err(3),
-            text_field("Endpoint (host:port)", &a.endpoint, |t| Message::AdvInput(Field::Endpoint, t)),
-            err(4),
-            text_field(&format!("MTU ({MIN_MTU} to {MAX_MTU})"), &a.mtu, |t| Message::AdvInput(Field::Mtu, t)),
-            err(5),
-        ].spacing(palette.space.md);
+            section_header("Set up from a router"),
+            action_card(icons::ROUTER, "Set up router over Wi-Fi", "Let this phone configure the router for you", Some(Message::StartRouterSetup)),
+            action_card(icons::CONTENT_PASTE, "Paste router setup", "Use the line cellbridge-setup.sh prints", Some(Message::PasteOpen)),
+            section_card("Phone keys", column![
+                password_field("Private key", &a.private_key, a.revealed, Message::ToggleReveal, |t| Message::AdvInput(Field::PrivateKey, t)),
+                err(0),
+                text_field("Phone public key", &a.public_key, |_| Message::Tick),
+                supporting_text(a.hint.clone()),
+                footer_row(vec![icon_label_button(icons::VPN_KEY, "Generate key pair", ButtonVariant::Tonal, Some(Message::Generate))],
+                    vec![icon_label_button(icons::CONTENT_COPY, "Copy public key", ButtonVariant::Outlined, (!a.public_key.is_empty()).then_some(Message::CopyPublicKey))]),
+            ].spacing(gap)),
+            section_card("Router connection", column![
+                text_field("Address (CIDR, e.g. 10.7.0.2/24)", &a.address, |t| Message::AdvInput(Field::Address, t)),
+                err(1),
+                text_field("Peer public key", &a.peer_key, |t| Message::AdvInput(Field::PeerKey, t)),
+                err(2),
+                text_field("Preshared key (optional)", &a.preshared_key, |t| Message::AdvInput(Field::PresharedKey, t)),
+                err(3),
+                text_field("Endpoint (host:port)", &a.endpoint, |t| Message::AdvInput(Field::Endpoint, t)),
+                err(4),
+                text_field(&format!("MTU ({MIN_MTU} to {MAX_MTU})"), &a.mtu, |t| Message::AdvInput(Field::Mtu, t)),
+                err(5),
+            ].spacing(gap)),
+        ].spacing(gap);
         if self.platform.can_test_connection() {
-            form = form.push(icon_label_button(icons::NETWORK_CHECK,
-                if a.testing { "Testing Wi-Fi connection…" } else { "Test Wi-Fi connection" }, ButtonVariant::Tonal,
-                (!a.testing).then_some(Message::TestConnection)))
-                .push(muted("Tests the WireGuard handshake only. No SIM or mobile data required. Does not save changes."));
-            if let Some(result) = &a.test_result { form = form.push(muted(result.clone())); }
+            let mut test = column![
+                action_card(icons::NETWORK_CHECK, if a.testing { "Testing Wi-Fi connection…" } else { "Test Wi-Fi connection" },
+                    "Tests the WireGuard handshake only. No SIM or mobile data required. Does not save changes.", (!a.testing).then_some(Message::TestConnection)),
+            ].spacing(gap);
+            if let Some(result) = &a.test_result { test = test.push(card(muted(result.clone()))); }
+            form = form.push(section_header("Test")).push(test);
         }
-        let footer = row![
-            button("Cancel", ButtonVariant::Text, Message::Back),
-            iced::widget::space::horizontal(),
-            button("Save", ButtonVariant::Filled, Message::SaveAdvanced),
-        ];
-        let base = page(self, "Advanced", true, form.into(), Some(footer.into()));
-        let modal = if a.confirm_overwrite.is_some() {
-            Some(dialog("Overwrite phone keys?", muted("This setup contains a different phone key pair. Overwrite the phone keys in this configuration?"),
+        let footer = footer_row(vec![button("Cancel", ButtonVariant::Text, Message::Back)], vec![button("Save", ButtonVariant::Filled, Message::SaveAdvanced)]);
+        let base = page(self, "Advanced", true, form.into(), Some(footer));
+        if a.confirm_overwrite.is_some() {
+            modal(base, dialog("Overwrite phone keys?", muted("This setup contains a different phone key pair. Overwrite the phone keys in this configuration?"),
                 vec![button("No", ButtonVariant::Text, Message::OverwriteKeys(false)), button("Yes", ButtonVariant::Text, Message::OverwriteKeys(true))]))
         } else if let Some(text) = &a.paste {
-            Some(dialog("Paste router setup",
+            modal(base, dialog("Paste router setup",
                 column![text_field("CELLBRIDGE1:{…}", text, Message::PasteInput), muted("The line cellbridge-setup.sh prints with its QR")].spacing(palette.space.sm),
                 vec![button("Cancel", ButtonVariant::Text, Message::PasteCancel), button("Use", ButtonVariant::Filled, Message::PasteUse)]))
-        } else { None };
-        match modal {
-            Some(card) => iced::widget::stack![base, container(container(card).padding(palette.space.lg)).center(Fill).style(move |_| container::Style {
-                background: Some(palette.scrim.into()), ..Default::default() })].into(),
-            None => base,
-        }
+        } else { base }
     }
 }
-

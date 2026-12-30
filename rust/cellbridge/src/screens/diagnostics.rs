@@ -1,8 +1,9 @@
-use super::{gap, muted, page};
+use super::{muted, page};
 use crate::app::{App, blocking};
-use crate::components::{ButtonVariant, button, button_maybe};
+use crate::components::{action_card, card, section_header, styled_text};
+use crate::icons;
 use crate::message::Message;
-use crate::theme;
+use crate::theme::{self, TextRole};
 use iced::widget::column;
 use iced::{Element, Task};
 
@@ -41,14 +42,16 @@ impl App {
         let palette = theme::active();
         let d = &self.diagnostics;
         let mut body = column![
-            button_maybe("Check cellular public IPv4", ButtonVariant::Filled, (!d.busy).then_some(Message::CheckCellular)),
+            section_header("Checks"),
+            action_card(icons::SIGNAL_CELLULAR, if d.busy { "Checking…" } else { "Check cellular public IPv4" }, "Tests whether mobile data gives this phone a public address", (!d.busy).then_some(Message::CheckCellular)),
         ].spacing(palette.space.md);
-        if let Some(control) = &d.control { body = body.push(muted(format!("Direct cellular control: {control}"))); }
+        if let Some(control) = &d.control { body = body.push(card(muted(format!("Direct cellular control: {control}")))); }
         body = body
-            .push(button("Allow home Wi-Fi detection", ButtonVariant::Text, Message::RequestWifiPermission))
-            .push(button("Battery optimisation settings", ButtonVariant::Text, Message::BatterySettings))
-            .push(gap(palette.space.sm))
-            .push(muted(d.report.clone()));
+            .push(section_header("Permissions"))
+            .push(action_card(icons::LOCATION_ON, "Allow home Wi-Fi detection", "Needed to tell when the phone is on a home network", Some(Message::RequestWifiPermission)))
+            .push(action_card(icons::BATTERY, "Battery optimisation settings", "Keep the bridge running with the screen off", Some(Message::BatterySettings)))
+            .push(section_header("Report"))
+            .push(card(styled_text(d.report.clone(), palette.role(TextRole::BodySmall).mono(), palette.on_surface)));
         page(self, "Diagnostics", true, body.into(), None)
     }
 }

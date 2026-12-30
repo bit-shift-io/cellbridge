@@ -4,12 +4,12 @@
 use super::{gap, muted, page};
 use crate::app::{App, Screen, blocking};
 use crate::icons;
-use crate::components::{ButtonVariant, icon_label_button, button, button_maybe, dialog, notice, password_field, spinner, styled_text, text_field};
+use crate::components::{ButtonVariant, button, button_maybe, card, choice_card, dialog, footer_row, icon_label_button, modal, notice, password_field, section_card, section_header, setting, spinner, styled_text, text_field};
 use crate::message::{LoginField, Message, Started};
 use crate::theme::{self, TextRole};
 use cellbridge_core::setup_payload::{self, SETUP_PREFIX};
 use cellbridge_core::{BridgeConfig, BridgeState};
-use iced::widget::{column, container, row};
+use iced::widget::{column, container};
 use iced::{Element, Fill, Task};
 use serde_json::Value;
 
@@ -322,21 +322,26 @@ impl App {
             match (errors[i], s.show_errors) { (Some(e), true) => notice(e, true), _ => gap(0.0) }
         };
         let mut body = column![
-            muted("Join the router’s Wi-Fi. Enter its SSH login for this setup only; the username and password are not saved."),
-            muted(format!("If the router has no internet, setup downloads its packages through this phone’s mobile data: up to about {} MB.", s.data_use_mb)),
-            text_field("Router address", &s.host, |t| Message::Login(LoginField::Host, t)),
-            err(0),
-            text_field("SSH port", &s.port, |t| Message::Login(LoginField::Port, t)),
-            err(1),
-            text_field("SSH username", &s.username, |t| Message::Login(LoginField::Username, t)),
-            err(2),
-            password_field("SSH password", &s.password, s.revealed, Message::RsReveal, |t| Message::Login(LoginField::Password, t)),
-            err(3),
-            text_field("Phone name (shown on the router)", &s.name, |t| Message::Login(LoginField::Name, t)),
+            section_card("Router login", column![
+                muted("Join the router’s Wi-Fi. Enter its SSH login for this setup only; the username and password are not saved."),
+                text_field("Router address", &s.host, |t| Message::Login(LoginField::Host, t)),
+                err(0),
+                text_field("SSH port", &s.port, |t| Message::Login(LoginField::Port, t)),
+                err(1),
+                text_field("SSH username", &s.username, |t| Message::Login(LoginField::Username, t)),
+                err(2),
+                password_field("SSH password", &s.password, s.revealed, Message::RsReveal, |t| Message::Login(LoginField::Password, t)),
+                err(3),
+            ].spacing(palette.space.md)),
+            section_card("This phone", setting(
+                text_field("Phone name (shown on the router)", &s.name, |t| Message::Login(LoginField::Name, t)),
+                format!("If the router has no internet, setup downloads its packages through this phone’s mobile data: up to about {} MB.", s.data_use_mb),
+            )),
             err(4),
         ].spacing(palette.space.md);
-        body = body.push(styled_text(stage_text(s), palette.role(TextRole::TitleMedium), palette.on_surface));
-        if s.is_busy() { body = body.push(spinner()); }
+        let mut progress = column![styled_text(stage_text(s), palette.role(TextRole::TitleMedium), palette.on_surface)].spacing(palette.space.sm);
+        if s.is_busy() { progress = progress.push(spinner()); }
+        body = body.push(section_header("Progress")).push(card(progress));
         if s.stage == "choosePhone" { body = body.push(self.choices()); }
         if let Some(e) = &s.error { body = body.push(notice(e.clone(), true)); }
         if s.stage == "waitingForInternet" {
@@ -355,15 +360,14 @@ impl App {
             };
             Some(button_maybe(label, ButtonVariant::Filled, message))
         };
-        let mut footer = row![button(if s.saved.is_none() { "Cancel" } else { "Done" }, ButtonVariant::Text, Message::RsFinish), iced::widget::space::horizontal()];
-        if let Some(main) = main { footer = footer.push(main); }
-        let base = page(self, "Set up router", true, body.into(), Some(footer.into()));
+        let footer = footer_row(vec![button(if s.saved.is_none() { "Cancel" } else { "Done" }, ButtonVariant::Text, Message::RsFinish)], main.into_iter().collect());
+        let base = page(self, "Set up router", true, body.into(), Some(footer));
         match &s.fingerprint {
-            Some(fp) if s.stage == "hostKey" => iced::widget::stack![base, container(container(dialog(
+            Some(fp) if s.stage == "hostKey" => modal(base, dialog(
                 "Connect to this router?",
                 muted(format!("SSH host fingerprint:\n\n{fp}\n\nThis identifies the router before your password is sent.")),
                 vec![button("Cancel", ButtonVariant::Text, Message::RsTrust(false)), button("Connect", ButtonVariant::Filled, Message::RsTrust(true))],
-            )).padding(palette.space.lg)).center(Fill).style(move |_| container::Style { background: Some(palette.scrim.into()), ..Default::default() })].into(),
+            )),
             _ => base,
         }
     }
@@ -383,12 +387,7 @@ impl App {
             let detail = if o.choice == "new" { if offer.full { String::new() } else { "Keeps the phones already on the router".into() } }
                 else if o.stale { "An earlier setup was cut short and left this slot half-made. It is removed, then this phone is added.".into() }
                 else { format!("Priority {} · {}", o.priority.map_or("?".to_string(), |p| p.to_string()), last_seen(o.age_seconds)) };
-            let mark = if s.choice == o.choice { icons::RADIO_CHECKED } else { icons::RADIO_UNCHECKED };
-            let variant = if s.choice == o.choice { ButtonVariant::Tonal } else { ButtonVariant::Outlined };
-            list = list.push(column![
-                icon_label_button(mark, title, variant, o.enabled.then(|| Message::RsChoice(o.choice.clone()))),
-                muted(detail),
-            ].spacing(palette.space.xxs));
+            list = list.push(choice_card(s.choice == o.choice, &title, detail, o.enabled.then(|| Message::RsChoice(o.choice.clone()))));
         }
         list.push(muted("A new phone goes to the end of the list; you can reorder phones later in Settings.")).push(muted("Replacing a phone removes its access to the router.")).into()
     }
