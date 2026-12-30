@@ -52,6 +52,10 @@ To build and install from a PC, as `flutter install` does over adb:
 
     tool/phone-install.sh [--release] [user@phone]
 
+or, to also open the app on the phone afterwards, `./run_linux_phone.sh` from the
+project directory (`debug` for a quicker build, `--logs` to follow its log).
+`./run_phone.sh` picks that script or `run_adb.sh` by which phone is connected.
+
 It copies the source over ssh, builds on the phone (Flutter does not
 cross-build Linux apps for aarch64), and installs the app to `/opt/cellbridge`
 with its desktop entry, this directory's service, polkit rule and units, and
