@@ -118,6 +118,7 @@ object CellBridgeBridge {
     }
 
     @JvmStatic fun diagnosticsJson(): String = BridgeService.lastSnapshot
+    @JvmStatic fun deviceName(): String = android.os.Build.MODEL
 
     // ---- router setup ----------------------------------------------------
 

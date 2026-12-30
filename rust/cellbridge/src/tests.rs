@@ -490,6 +490,7 @@ fn begin_keeps_the_same_identity_on_retry_and_sends_the_address_apart_from_the_r
     let restarted = begin(&fake, input(None, Some("wg1"))).unwrap();
     assert_eq!(restarted.public_key, first.public_key);
     let call = fake.calls.lock().unwrap().iter().rev().find(|c| c.starts_with("router_setup_start")).unwrap().clone();
+    assert!(call.contains("\"phoneName\":\"Pixel-8\""), "the device name goes to the router in a form it accepts: {call}");
     let (head, json) = call.split_once(":22:").unwrap();
     assert_eq!(head, "router_setup_start:192.168.8.1");
     let request: serde_json::Value = serde_json::from_str(json).unwrap();
@@ -573,4 +574,26 @@ fn settings_shows_the_current_router_summary_after_returning_to_it() {
     run(&mut a, Message::Back);
     assert_ne!(a.settings_summary, before);
     assert!(a.settings_summary.contains("newnet"));
+}
+
+#[test]
+fn an_unfinished_slot_is_offered_as_a_repair_and_choosing_it_sends_the_repair_choice() {
+    let (mut a, fake) = setup_screen(Fake::with_config());
+    a.setup.stage = "listingPhones".into();
+    let offer = r#"{"state":"choosePhone","logs":[],"phoneOptions":{"defaultChoice":"new","full":false,"limit":8,"options":[
+      {"choice":"new","label":"","enabled":true,"suggestedPriority":2},
+      {"choice":"wg0","label":"Pixel-8","enabled":true,"priority":1,"suggestedPriority":1,"handshakeAgeSeconds":30},
+      {"choice":"repair-wg1","label":"","enabled":true,"stale":true,"suggestedPriority":2}]}}"#;
+    snapshot(&mut a, &fake, offer);
+    let stale = a.setup.offer.as_ref().unwrap().options.iter().find(|o| o.stale).unwrap();
+    assert_eq!(stale.choice, "repair-wg1");
+    run(&mut a, Message::RsChoice("repair-wg1".into()));
+    assert_eq!(a.setup.choice, "repair-wg1");
+    let _ = a.view();
+    // Continue starts the job with the chosen slot, which the core understands.
+    use crate::screens::router_setup::{BeginInput, begin};
+    begin(&*fake, BeginInput { host: "192.168.8.1".into(), port: 22, username: "root".into(), password: "pw".into(), priority: 2,
+        choice: Some(a.setup.choice.clone()), existing_key: None }).unwrap();
+    let start = fake.calls.lock().unwrap().iter().rev().find(|c| c.starts_with("router_setup_start")).cloned().unwrap();
+    assert!(start.contains("\"phoneChoice\":\"repair-wg1\""), "{start}");
 }

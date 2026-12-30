@@ -73,6 +73,10 @@ impl Platform for DesktopPlatform {
         Err("The connection test is only available on Android.".into())
     }
     fn diagnostics_json(&self) -> Option<String> { None }
+    fn device_name(&self) -> Option<String> {
+        std::env::var("HOSTNAME").ok().filter(|h| !h.is_empty())
+            .or_else(|| std::fs::read_to_string("/etc/hostname").ok().map(|h| h.trim().to_string()).filter(|h| !h.is_empty()))
+    }
     fn cellular_control(&self) -> String { String::new() }
     fn battery_settings(&self) {}
 }

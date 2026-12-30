@@ -107,6 +107,7 @@ impl<H: Host> Platform for AndroidPlatform<H> {
     }
 
     fn diagnostics_json(&self) -> Option<String> { self.host.string("diagnosticsJson", &[]).ok().flatten() }
+    fn device_name(&self) -> Option<String> { self.host.string("deviceName", &[]).ok().flatten().filter(|n| !n.is_empty()) }
     fn cellular_control(&self) -> String {
         self.text("cellularControl", &[]).unwrap_or_else(|_| "Cellular control request failed".into())
     }

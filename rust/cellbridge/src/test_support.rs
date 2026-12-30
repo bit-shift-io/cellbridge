@@ -70,6 +70,7 @@ impl Platform for Fake {
     fn can_test_connection(&self) -> bool { true }
     fn test_connection(&self, _: &BridgeConfig) -> Result<(), String> { self.log("test_connection"); Ok(()) }
     fn diagnostics_json(&self) -> Option<String> { self.diagnostics.lock().unwrap().clone() }
+    fn device_name(&self) -> Option<String> { Some("Pixel 8".into()) }
     fn cellular_control(&self) -> String { "203.0.113.9".into() }
     fn battery_settings(&self) { self.log("battery_settings") }
 }

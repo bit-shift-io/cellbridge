@@ -42,6 +42,8 @@ pub trait Platform: Send + Sync + 'static {
 
     /// A technical report for the Diagnostics page; `None` hides the page.
     fn diagnostics_json(&self) -> Option<String>;
+    /// This device's own name ("Pixel 8"), shown beside its slot on the router. `None` if unknown.
+    fn device_name(&self) -> Option<String>;
     fn cellular_control(&self) -> String;
     fn battery_settings(&self);
 }

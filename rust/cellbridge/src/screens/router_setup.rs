@@ -21,6 +21,8 @@ pub struct PhoneOption {
     pub priority: Option<i64>,
     pub suggested_priority: Option<i64>,
     pub age_seconds: Option<i64>,
+    /// An unfinished slot from an interrupted setup.
+    pub stale: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -99,6 +101,7 @@ pub fn begin(platform: &dyn crate::platform::Platform, input: BeginInput) -> Res
     let request = serde_json::json!({
         "username": input.username, "password": input.password, "priority": input.priority,
         "phonePublicKey": public_key, "expectedFingerprint": pin, "phoneChoice": input.choice,
+        "phoneName": platform.device_name().and_then(|n| cellbridge_core::provisioning::sanitize_name(&n)),
     });
     platform.router_setup_start(&input.host, input.port, &request.to_string())?;
     Ok(Started { private_key, public_key })
@@ -112,6 +115,7 @@ pub fn parse_offer(value: &Value) -> Offer {
         priority: o["priority"].as_i64(),
         suggested_priority: o["suggestedPriority"].as_i64(),
         age_seconds: o["handshakeAgeSeconds"].as_i64(),
+        stale: o["stale"].as_bool().unwrap_or(false),
     }).collect()).unwrap_or_default();
     Offer { options, full: value["full"].as_bool().unwrap_or(false), limit: value["limit"].as_i64(),
         default_choice: value["defaultChoice"].as_str().unwrap_or("new").into() }
@@ -366,8 +370,10 @@ impl App {
         }
         for o in &offer.options {
             let title = if o.choice == "new" { "Add as a new phone".to_string() }
+                else if o.stale { format!("Repair {} and add", o.choice.trim_start_matches("repair-")) }
                 else { format!("Replace {}{}", o.choice, if o.label.is_empty() { String::new() } else { format!(" ({})", o.label) }) };
             let detail = if o.choice == "new" { if offer.full { String::new() } else { "Keeps the phones already on the router".into() } }
+                else if o.stale { "An earlier setup was cut short and left this slot half-made. It is removed, then this phone is added.".into() }
                 else { format!("Priority {} · {}", o.priority.map_or("?".to_string(), |p| p.to_string()), last_seen(o.age_seconds)) };
             let mark = if s.choice == o.choice { icons::RADIO_CHECKED } else { icons::RADIO_UNCHECKED };
             let variant = if s.choice == o.choice { ButtonVariant::Tonal } else { ButtonVariant::Outlined };
