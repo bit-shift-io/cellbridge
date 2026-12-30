@@ -7,6 +7,7 @@ mod device;
 pub mod diagnostics;
 pub mod error_help;
 mod gateway;
+pub mod linux_bridge;
 mod keys;
 pub mod native;
 pub mod package_proxy;
