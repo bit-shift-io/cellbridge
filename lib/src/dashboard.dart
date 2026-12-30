@@ -5,6 +5,10 @@ import 'package:flutter/material.dart';
 
 import 'bridge.dart';
 import 'format.dart';
+import 'rust/api.dart' as rust;
+import 'rust/error_help.dart';
+
+Future<ErrorHelp> _coreExplain(String? raw) => rust.explainBridgeError(raw: raw);
 
 /// The bridge dashboard: lifecycle toggle, live counters and the last error.
 ///
@@ -17,7 +21,20 @@ class Dashboard extends StatefulWidget {
     required this.config,
     this.actions = const [],
     this.pollInterval = const Duration(milliseconds: 500),
+    this.explain = _coreExplain,
+    this.onAction,
+    this.notConfigured,
   });
+
+  /// Plain-words help for an error. The Rust core decides the wording.
+  final Future<ErrorHelp> Function(String? raw) explain;
+
+  /// Handles an action the help offers (for example `openWifiSettings`).
+  /// With none, action buttons are not shown.
+  final Future<void> Function(String action)? onAction;
+
+  /// Shown instead of the status card while nothing is saved and the bridge is idle.
+  final Widget? notConfigured;
 
   /// Returns the configuration to start with, or `null` when none is saved.
   final BridgeConfig? Function() config;
@@ -228,97 +245,108 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
     }
   }
 
+  String? _helpFor;
+  Future<ErrorHelp>? _helpFuture;
+
+  /// One lookup per distinct error text, not one per rebuild.
+  Future<ErrorHelp> _help(String? raw) {
+    if (_helpFuture == null || _helpFor != raw) {
+      _helpFor = raw;
+      _helpFuture = widget.explain(raw);
+    }
+    return _helpFuture!;
+  }
+
   String get _stateLabel => switch (_status.state) {
     BridgeState.idle => 'Idle',
     BridgeState.connecting => 'Connecting',
     BridgeState.connected => 'Connected',
-    BridgeState.error => 'Error',
+    BridgeState.error => 'Needs attention',
   };
+
+  Widget _errorBlock(String raw) => FutureBuilder<ErrorHelp>(
+    future: _help(raw),
+    builder: (context, snapshot) {
+      final scheme = Theme.of(context).colorScheme;
+      final help = snapshot.data;
+      final style = TextStyle(color: scheme.onErrorContainer);
+      return Container(
+        margin: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+        padding: const EdgeInsets.all(12),
+        decoration: BoxDecoration(color: scheme.errorContainer, borderRadius: BorderRadius.circular(8)),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          if (help != null) ...[
+            Text(help.headline, key: const Key('error-headline'),
+                style: style.copyWith(fontWeight: FontWeight.bold)),
+            const SizedBox(height: 4),
+            Text(help.fix, key: const Key('error-fix'), style: style),
+            if (help.action != null && widget.onAction != null)
+              TextButton(
+                key: const Key('error-action'),
+                onPressed: () => widget.onAction!(help.action!),
+                child: Text(switch (help.action) {
+                  'openWifiSettings' => 'Open Wi-Fi settings',
+                  _ => 'Fix this',
+                }),
+              ),
+            const SizedBox(height: 4),
+          ],
+          Text(raw, key: const Key('last-error'),
+              style: style.copyWith(fontSize: 12)),
+        ]),
+      );
+    },
+  );
 
   @override
   Widget build(BuildContext context) {
     final errorText = _errorText;
+    final showGetStarted = widget.notConfigured != null &&
+        widget.config() == null &&
+        _status.state == BridgeState.idle;
     return Scaffold(
       appBar: AppBar(title: const Text('CellBridge'), actions: widget.actions),
       body: Padding(
         padding: const EdgeInsets.all(16),
         child: SingleChildScrollView(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Card(
-                child: ListTile(
-                  leading: Icon(
-                    _isOn ? Icons.vpn_lock : Icons.vpn_lock_outlined,
-                  ),
-                  title: Text(
-                    _stateLabel,
-                    key: const Key('status-text'),
-                    style: Theme.of(context).textTheme.titleLarge,
-                  ),
-                ),
-              ),
-              const SizedBox(height: 16),
-              FilledButton.icon(
-                key: const Key('connect-toggle'),
-                onPressed: _canToggle ? _toggle : null,
-                icon: Icon(_isOn ? Icons.link_off : Icons.link),
-                label: Text(_isOn ? 'Disconnect' : 'Connect'),
-              ),
-              const SizedBox(height: 16),
-              Card(
-                child: Column(
-                  children: [
-                    _StatRow(
-                      label: 'Download',
-                      value: formatBytes(_stats.rxBytes),
-                      valueKey: 'bytes-download',
-                    ),
-                    const Divider(height: 1),
-                    _StatRow(
-                      label: 'Upload',
-                      value: formatBytes(_stats.txBytes),
-                      valueKey: 'bytes-upload',
-                    ),
-                    const Divider(height: 1),
-                    _StatRow(
-                      label: 'Down',
-                      value: '${formatMbps(_stats.rxBytesPerSec)} Mbps',
-                      valueKey: 'speed-down',
-                    ),
-                    const Divider(height: 1),
-                    _StatRow(
-                      label: 'Up',
-                      value: '${formatMbps(_stats.txBytesPerSec)} Mbps',
-                      valueKey: 'speed-up',
-                    ),
-                    const Divider(height: 1),
-                    _StatRow(
-                      label: 'Active flows',
-                      value: '${_stats.activeFlows}',
-                      valueKey: 'active-flows',
-                    ),
-                  ],
-                ),
-              ),
-              if (errorText != null) ...[
-                const SizedBox(height: 16),
-                Card(
-                  color: Theme.of(context).colorScheme.errorContainer,
-                  child: Padding(
-                    padding: const EdgeInsets.all(16),
-                    child: Text(
-                      errorText,
-                      key: const Key('last-error'),
-                      style: TextStyle(
-                        color: Theme.of(context).colorScheme.onErrorContainer,
+          child: showGetStarted
+              ? widget.notConfigured!
+              : Card(
+                  key: const Key('home-card'),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      ListTile(
+                        leading: Icon(_isOn ? Icons.vpn_lock : Icons.vpn_lock_outlined),
+                        title: Text(
+                          _stateLabel,
+                          key: const Key('status-text'),
+                          style: Theme.of(context).textTheme.titleLarge,
+                        ),
                       ),
-                    ),
+                      if (errorText != null) _errorBlock(errorText),
+                      const Divider(height: 1),
+                      _StatRow(label: 'Download', value: formatBytes(_stats.rxBytes), valueKey: 'bytes-download'),
+                      const Divider(height: 1),
+                      _StatRow(label: 'Upload', value: formatBytes(_stats.txBytes), valueKey: 'bytes-upload'),
+                      const Divider(height: 1),
+                      _StatRow(label: 'Down', value: '${formatMbps(_stats.rxBytesPerSec)} Mbps', valueKey: 'speed-down'),
+                      const Divider(height: 1),
+                      _StatRow(label: 'Up', value: '${formatMbps(_stats.txBytesPerSec)} Mbps', valueKey: 'speed-up'),
+                      const Divider(height: 1),
+                      _StatRow(label: 'Active flows', value: '${_stats.activeFlows}', valueKey: 'active-flows'),
+                      Padding(
+                        padding: const EdgeInsets.all(16),
+                        child: FilledButton.icon(
+                          key: const Key('connect-toggle'),
+                          onPressed: _canToggle ? _toggle : null,
+                          icon: Icon(_isOn ? Icons.link_off : Icons.link),
+                          label: Text(_isOn ? 'Disconnect' : 'Connect'),
+                        ),
+                      ),
+                    ],
                   ),
                 ),
-              ],
-            ],
-          ),
         ),
       ),
     );

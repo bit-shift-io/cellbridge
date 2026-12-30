@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:cellbridge/src/bridge.dart';
 import 'package:cellbridge/src/dashboard.dart';
+import 'package:cellbridge/src/rust/error_help.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -89,8 +90,26 @@ class _ScriptedBridgeApi implements BridgeApi {
   Stats stats() => statsValue;
 }
 
-Widget _app({BridgeConfig? Function()? config}) =>
-    MaterialApp(home: Dashboard(config: config ?? () => _config));
+/// Stands in for the Rust core's wording.
+Future<ErrorHelp> _explain(String? raw) async => ErrorHelp(
+  headline: raw == null ? 'Needs attention' : 'Waiting for your home Wi-Fi',
+  fix: 'Join your router Wi-Fi.',
+  action: raw == 'Waiting for home Wi-Fi' ? 'openWifiSettings' : null,
+  detail: raw ?? '',
+);
+
+Widget _app({
+  BridgeConfig? Function()? config,
+  Future<void> Function(String action)? onAction,
+  Widget? notConfigured,
+}) => MaterialApp(
+  home: Dashboard(
+    config: config ?? () => _config,
+    explain: _explain,
+    onAction: onAction,
+    notConfigured: notConfigured,
+  ),
+);
 
 void _useBridgeApi(BridgeApi api) {
   final original = bridgeApi;
@@ -189,8 +208,66 @@ void main() {
 
     await tester.pumpWidget(_app());
 
-    expect(_text(tester, 'status-text'), 'Error');
+    await tester.pump();
+
+    expect(_text(tester, 'status-text'), 'Needs attention');
     expect(find.text('tunnel lost: handshake timeout'), findsOneWidget);
+  });
+
+  testWidgets('status counters and connect button share one card, in that order', (tester) async {
+    _useBridgeApi(_ScriptedBridgeApi());
+    await tester.pumpWidget(_app());
+    final card = find.byKey(const Key('home-card'));
+    expect(card, findsOneWidget);
+    for (final key in ['status-text', 'bytes-download', 'connect-toggle']) {
+      expect(find.descendant(of: card, matching: find.byKey(Key(key))), findsOneWidget, reason: key);
+    }
+    double top(String key) => tester.getTopLeft(find.byKey(Key(key))).dy;
+    expect(top('status-text') < top('bytes-download'), isTrue);
+    expect(top('bytes-download') < top('connect-toggle'), isTrue);
+  });
+
+  testWidgets('an error shows headline, fix and detail inside the card', (tester) async {
+    _useBridgeApi(_ScriptedBridgeApi(
+      status: const BridgeStatus(state: BridgeState.error, error: 'Waiting for home Wi-Fi')));
+    await tester.pumpWidget(_app());
+    await tester.pump();
+    final card = find.byKey(const Key('home-card'));
+    for (final key in ['error-headline', 'error-fix', 'last-error']) {
+      expect(find.descendant(of: card, matching: find.byKey(Key(key))), findsOneWidget, reason: key);
+    }
+    expect(_text(tester, 'error-headline'), 'Waiting for your home Wi-Fi');
+    expect(_text(tester, 'last-error'), 'Waiting for home Wi-Fi');
+  });
+
+  testWidgets('an action button appears only when the app can act on it', (tester) async {
+    _useBridgeApi(_ScriptedBridgeApi(
+      status: const BridgeStatus(state: BridgeState.error, error: 'Waiting for home Wi-Fi')));
+    await tester.pumpWidget(_app());
+    await tester.pump();
+    expect(find.byKey(const Key('error-action')), findsNothing);
+
+    final actions = <String>[];
+    await tester.pumpWidget(_app(onAction: (a) async => actions.add(a)));
+    await tester.pump();
+    await tester.tap(find.byKey(const Key('error-action')));
+    expect(actions, ['openWifiSettings']);
+  });
+
+  testWidgets('not configured shows the get-started widget instead of the card', (tester) async {
+    _useBridgeApi(_ScriptedBridgeApi());
+    await tester.pumpWidget(_app(config: () => null, notConfigured: const Text('get started')));
+    expect(find.text('get started'), findsOneWidget);
+    expect(find.byKey(const Key('connect-toggle')), findsNothing);
+  });
+
+  testWidgets('an explanation failure falls back to the raw text', (tester) async {
+    _useBridgeApi(_ScriptedBridgeApi(
+      status: const BridgeStatus(state: BridgeState.error, error: 'boom')));
+    await tester.pumpWidget(MaterialApp(home: Dashboard(
+      config: () => _config, explain: (_) async => throw StateError('no core'))));
+    await tester.pump();
+    expect(_text(tester, 'last-error'), 'boom');
   });
 
   testWidgets('does not offer stop while a start is in flight', (tester) async {
