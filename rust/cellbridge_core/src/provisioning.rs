@@ -13,12 +13,51 @@ use tokio::{runtime::Runtime, sync::oneshot, time::timeout};
 pub struct Request {
     pub username: String,
     pub password: String,
+    /// Register mode: the new phone's priority. Unused when managing phones.
+    #[serde(default)]
     pub priority: u8,
+    #[serde(default)]
     pub phone_public_key: String,
+    /// This device's name, shown in the router's phone list. Optional.
+    #[serde(default)]
+    pub phone_name: Option<String>,
     pub expected_fingerprint: Option<String>,
+    #[serde(default)]
+    pub mode: Mode,
+    /// Phones mode only: one change to make before listing.
+    #[serde(default)]
+    pub edit: Option<Edit>,
     /// `new` adds this phone; `wgN` replaces that phone. Unset until the user
     /// has been shown the router's phones.
     pub phone_choice: Option<String>,
+}
+
+/// What a job does once logged in.
+#[derive(Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Mode {
+    /// Register this phone (the setup flow).
+    #[default]
+    Register,
+    /// List the router's phones, optionally after one change.
+    Phones,
+}
+
+/// A change the Phones screen can make.
+#[derive(Clone, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
+pub enum Edit {
+    Update { interface: String, priority: u8, name: String },
+    Repair { interface: String },
+}
+
+/// What the Phones screen shows.
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PhonesView {
+    pub phones: Vec<PhoneEntry>,
+    /// Slots an interrupted setup left half-made; each can be repaired.
+    pub stale: Vec<String>,
 }
 
 /// One thing the user can pick when the router already has phones: add this
@@ -34,6 +73,8 @@ pub struct PhoneOption {
     /// A priority (1-10) the app can offer that no other phone holds.
     pub suggested_priority: u8,
     pub enabled: bool,
+    /// An unfinished slot: choosing it repairs the slot, then adds this phone.
+    pub stale: bool,
 }
 
 /// What the skin renders at `choosePhone`. The core made every decision in it.
@@ -84,11 +125,13 @@ pub struct Snapshot {
     pub result: Option<RouterSettings>,
     /// Set while paused at `choosePhone`.
     pub phone_options: Option<PhoneChoice>,
+    /// Set at `phones`.
+    pub phones: Option<PhonesView>,
 }
 
 impl Default for Snapshot {
     fn default() -> Self {
-        Self { state: "idle".into(), logs: VecDeque::new(), fingerprint: None, error: None, result: None, phone_options: None }
+        Self { state: "idle".into(), logs: VecDeque::new(), fingerprint: None, error: None, result: None, phone_options: None, phones: None }
     }
 }
 
@@ -121,7 +164,9 @@ pub fn cancel() {
 /// Starts a job on the headless runtime. The connected Wi-Fi stream is owned
 /// from entry, including validation failures and cancellation.
 pub fn start(rt: &Runtime, socket: TcpStream, mut request: Request) -> Result<(), String> {
-    if !(1..=10).contains(&request.priority) || !valid_key(&request.phone_public_key) ||
+    let registering = request.mode == Mode::Register;
+    if (registering && (!(1..=10).contains(&request.priority) || !valid_key(&request.phone_public_key))) ||
+        request.phone_name.as_deref().is_some_and(|n| !valid_name(n)) ||
         request.username.is_empty() || request.username.len() > 128 || request.password.len() > 4096 ||
         request.phone_choice.as_deref().is_some_and(|choice| !valid_choice(choice)) {
         return Err("Invalid router setup input".into());
@@ -130,7 +175,7 @@ pub fn start(rt: &Runtime, socket: TcpStream, mut request: Request) -> Result<()
     let shutdown = socket.try_clone().map_err(|_| "Could not own Wi-Fi TCP socket")?;
     let mut job = job().lock().unwrap_or_else(|e| e.into_inner());
     if matches!(job.progress.lock().unwrap_or_else(|e| e.into_inner()).state.as_str(),
-        "connecting" | "uploading" | "checkingInternet" | "listingPhones" | "registering") {
+        "connecting" | "uploading" | "checkingInternet" | "listingPhones" | "registering" | "updating") {
         return Err("Router setup is already running".into());
     }
     if let Some(cancel) = job.cancel.take() { let _ = cancel.send(()); }
@@ -199,15 +244,19 @@ fn suggested_priority(phones: &[PhoneEntry], replacing: Option<&PhoneEntry>) -> 
 }
 
 /// Builds everything the skin needs to offer Add or Replace.
-fn phone_choice(phones: &[PhoneEntry]) -> PhoneChoice {
+fn phone_choice(phones: &[PhoneEntry], stale: &[String]) -> PhoneChoice {
     let full = phones.len() >= PHONE_LIMIT;
     let mut options = vec![PhoneOption {
         choice: "new".into(), label: String::new(), priority: None, handshake_age_seconds: None,
-        suggested_priority: suggested_priority(phones, None), enabled: !full,
+        suggested_priority: suggested_priority(phones, None), enabled: !full, stale: false,
     }];
     options.extend(phones.iter().map(|p| PhoneOption {
         choice: p.interface.clone(), label: p.label.clone(), priority: Some(p.priority),
-        handshake_age_seconds: p.handshake_age_seconds, suggested_priority: suggested_priority(phones, Some(p)), enabled: true,
+        handshake_age_seconds: p.handshake_age_seconds, suggested_priority: suggested_priority(phones, Some(p)), enabled: true, stale: false,
+    }));
+    options.extend(stale.iter().map(|slot| PhoneOption {
+        choice: format!("repair-{slot}"), label: String::new(), priority: None, handshake_age_seconds: None,
+        suggested_priority: suggested_priority(phones, None), enabled: !full, stale: true,
     }));
     let default_choice = if full { phones[0].interface.clone() } else { "new".into() };
     PhoneChoice { options, default_choice, full, limit: PHONE_LIMIT }
@@ -215,16 +264,31 @@ fn phone_choice(phones: &[PhoneEntry]) -> PhoneChoice {
 
 /// A phone choice is `new` or one phone slot, `wg0` through `wg7`.
 fn valid_choice(value: &str) -> bool {
-    value == "new" || is_phone_interface(value)
+    value == "new" || is_phone_interface(value) || value.strip_prefix("repair-").is_some_and(is_phone_interface)
+}
+
+/// A phone name the router can store: letters, digits, dot, dash, underscore.
+pub fn valid_name(value: &str) -> bool {
+    !value.is_empty() && value.len() <= 64 && value.chars().all(|c| c.is_ascii_alphanumeric() || "_.-".contains(c))
+}
+
+/// Turns a device name ("Pixel 8 Pro") into one the router accepts ("Pixel-8-Pro").
+pub fn sanitize_name(raw: &str) -> Option<String> {
+    let cleaned: String = raw.trim().chars().map(|c| if c.is_ascii_alphanumeric() || "_.-".contains(c) { c } else { '-' }).collect();
+    let cleaned = cleaned.trim_matches('-').chars().take(64).collect::<String>();
+    (!cleaned.is_empty()).then_some(cleaned)
 }
 
 fn is_phone_interface(value: &str) -> bool {
     value.len() == 3 && value.starts_with("wg") && matches!(value.as_bytes()[2], b'0'..=b'7')
 }
 
-fn parse_phones(stdout: &[u8]) -> Result<Vec<PhoneEntry>, String> {
+#[cfg(test)]
+fn parse_phones(stdout: &[u8]) -> Result<Vec<PhoneEntry>, String> { parse_listing(stdout).map(|(phones, _)| phones) }
+
+fn parse_listing(stdout: &[u8]) -> Result<(Vec<PhoneEntry>, Vec<String>), String> {
     #[derive(Deserialize)]
-    struct Listing { phones: Vec<PhoneEntry> }
+    struct Listing { phones: Vec<PhoneEntry>, #[serde(default)] stale: Vec<String> }
     let invalid = || "Router returned an invalid phone list".to_string();
     let text = std::str::from_utf8(stdout).map_err(|_| invalid())?;
     let mut lines = text.lines().filter(|l| !l.trim().is_empty());
@@ -235,7 +299,8 @@ fn parse_phones(stdout: &[u8]) -> Result<Vec<PhoneEntry>, String> {
         p.label.len() > 64 || !p.label.chars().all(|c| c.is_ascii_alphanumeric() || "_.-".contains(c))) {
         return Err(invalid());
     }
-    Ok(listing.phones)
+    if listing.stale.len() > 8 || listing.stale.iter().any(|s| !is_phone_interface(s)) { return Err(invalid()); }
+    Ok((listing.phones, listing.stale))
 }
 
 fn valid_key(value: &str) -> bool {
@@ -438,7 +503,7 @@ async fn run(socket: TcpStream, request: Request, progress: Progress, uplink: Up
             return Err("SSH handshake failed; check router address, port and Wi-Fi".into());
         }
     };
-    let auth = timeout(Duration::from_secs(25), handle.authenticate_password(request.username, request.password)).await
+    let auth = timeout(Duration::from_secs(25), handle.authenticate_password(request.username.clone(), request.password.clone())).await
         .map_err(|_| "SSH login timed out")?.map_err(|_| "SSH authentication failed")?;
     if !auth.success() { return Err("SSH login rejected; check username/password and root access".into()); }
 
@@ -458,6 +523,7 @@ async fn run(socket: TcpStream, request: Request, progress: Progress, uplink: Up
             let result = command(&handle, &format!("umask 077; cat > {path}/{name}"), Some(contents), &progress).await?;
             if result.code != 0 { return Err(format!("Could not upload {name}")); }
         }
+        if request.mode == Mode::Phones { return manage(&handle, &path, &request, &progress).await; }
         stage(&progress, "checkingInternet", "Checking router internet before changing its configuration…");
         let check = command(&handle, &format!("sh {path}/cellbridge-provision.sh check-internet"), None, &progress).await?;
         let mut proxy_env = String::new();
@@ -485,24 +551,37 @@ async fn run(socket: TcpStream, request: Request, progress: Progress, uplink: Up
         stage(&progress, "listingPhones", "Looking up the phones already on this router…");
         let listing = command(&handle, &format!("sh {path}/cellbridge-provision.sh list-phones '{}'", request.phone_public_key), None, &progress).await?;
         if listing.code != 0 { return Err("Could not read the router's phone list; inspect the output above".into()); }
-        let phones = parse_phones(&listing.stdout)?;
+        let (phones, stale) = parse_listing(&listing.stdout)?;
         // This phone's own entry is reused by key, so it never needs a choice.
         let replace = if phones.is_empty() || phones.iter().any(|p| p.current) { None } else {
             match request.phone_choice.as_deref() {
                 None => {
                     let mut snapshot = progress.lock().unwrap_or_else(|e| e.into_inner());
-                    snapshot.phone_options = Some(phone_choice(&phones));
+                    snapshot.phone_options = Some(phone_choice(&phones, &stale));
                     snapshot.state = "choosePhone".into();
                     push_log(&mut snapshot, "Choose whether to add this phone or replace one on the router".into());
                     return Ok(());
                 }
                 Some("new") => None,
+                Some(target) if target.strip_prefix("repair-").is_some_and(|slot| stale.iter().any(|s| s == slot)) => {
+                    let slot = &target["repair-".len()..];
+                    stage(&progress, "registering", &format!("Removing the unfinished {slot} an earlier setup left behind…"));
+                    let repaired = command(&handle, &format!("sh {path}/cellbridge-provision.sh repair {slot}"), None, &progress).await?;
+                    if repaired.code != 0 { return Err(format!("Could not repair {slot}; inspect the output above")); }
+                    None
+                }
                 Some(target) if phones.iter().any(|p| p.interface == target) => Some(target.to_string()),
                 Some(_) => return Err("The phone chosen to replace is no longer on the router; start setup again".into()),
             }
         };
         stage(&progress, "registering", "Installing dependencies and registering this phone…");
-        let target = replace.map(|r| format!(" {r}")).unwrap_or_default();
+        // A name needs the replace slot argument before it; `-` means none.
+        let target = match (&replace, &request.phone_name) {
+            (Some(r), Some(n)) => format!(" {r} {n}"),
+            (Some(r), None) => format!(" {r}"),
+            (None, Some(n)) => format!(" - {n}"),
+            (None, None) => String::new(),
+        };
         let result = command(&handle, &format!("{proxy_env}sh {path}/cellbridge-provision.sh register '{}' {}{target}", request.phone_public_key, request.priority), None, &progress).await?;
         match result.code {
             0 => {
@@ -521,6 +600,43 @@ async fn run(socket: TcpStream, request: Request, progress: Progress, uplink: Up
     let _ = timeout(Duration::from_secs(3), command(&handle, &format!("rm -rf {path}"), None, &progress)).await;
     let _ = handle.disconnect(russh::Disconnect::ByApplication, "", "").await;
     outcome
+}
+
+/// The Phones screen's job: make one change if asked, then list the router's phones.
+async fn manage(handle: &client::Handle<HostVerifier>, path: &str, request: &Request, progress: &Progress) -> Result<(), String> {
+    let list = || async {
+        let listing = command(handle, &format!("sh {path}/cellbridge-provision.sh list-phones"), None, progress).await?;
+        if listing.code != 0 { return Err("Could not read the router's phone list; inspect the output above".to_string()); }
+        parse_listing(&listing.stdout)
+    };
+    stage(progress, "listingPhones", "Reading the phones on this router…");
+    let (phones, stale) = list().await?;
+    if let Some(edit) = &request.edit {
+        match edit {
+            Edit::Update { interface, priority, name } => {
+                if !phones.iter().any(|p| &p.interface == interface) { return Err(format!("{interface} is no longer a phone on this router")); }
+                if !(1..=10).contains(priority) { return Err("Priority must be from 1 to 10".into()); }
+                if !valid_name(name) { return Err("A phone name can use letters, digits, dot, dash and underscore".into()); }
+                if phones.iter().any(|p| &p.interface != interface && p.priority == u32::from(*priority)) {
+                    return Err(format!("Priority {priority} is already used by another phone"));
+                }
+                stage(progress, "updating", &format!("Saving {interface}…"));
+                let done = command(handle, &format!("sh {path}/cellbridge-provision.sh set-phone {interface} {priority} {name}"), None, progress).await?;
+                if done.code != 0 { return Err(format!("Could not save {interface}; inspect the output above")); }
+            }
+            Edit::Repair { interface } => {
+                if !stale.iter().any(|s| s == interface) { return Err(format!("{interface} is not an unfinished setup; nothing was changed")); }
+                stage(progress, "updating", &format!("Removing the unfinished {interface}…"));
+                let done = command(handle, &format!("sh {path}/cellbridge-provision.sh repair {interface}"), None, progress).await?;
+                if done.code != 0 { return Err(format!("Could not repair {interface}; inspect the output above")); }
+            }
+        }
+    }
+    let (phones, stale) = if request.edit.is_some() { list().await? } else { (phones, stale) };
+    let mut snapshot = progress.lock().unwrap_or_else(|e| e.into_inner());
+    snapshot.phones = Some(PhonesView { phones, stale });
+    snapshot.state = "phones".into();
+    Ok(())
 }
 
 #[cfg(test)]
@@ -568,6 +684,8 @@ mod tests {
         offline: bool,
         /// JSON array body the fake router returns for `list-phones`.
         phones: String,
+        /// JSON array of unfinished slots the fake router reports.
+        stale: String,
         /// JSON array of feed hosts the fake router returns for `feeds`.
         feeds: String,
         /// When set, register asks the app (through the reverse tunnel) for this URL.
@@ -598,7 +716,7 @@ mod tests {
                 else if cmd.contains("cat >") { self.uploads.insert(channel, 0); return Ok(()); }
                 else if cmd.ends_with("check-internet") { (String::new(), if self.offline {75} else {0}) }
                 else if cmd.ends_with(" feeds") { (format!("CELLBRIDGE-FEEDS:{}\n", self.feeds), 0) }
-                else if cmd.contains(" list-phones") { (format!("CELLBRIDGE-PHONES:{{\"phones\":{}}}\n", self.phones), 0) }
+                else if cmd.contains(" list-phones") { (format!("CELLBRIDGE-PHONES:{{\"phones\":{},\"stale\":{}}}\n", self.phones, self.stale), 0) }
                 else if cmd.contains(" register ") {
                     if let (true, Some(target)) = (cmd.contains("CELLBRIDGE_PROXY="), self.tunnel_get.clone()) {
                         // Behave like opkg on the router: ask the tunnelled proxy for a package.
@@ -653,9 +771,9 @@ mod tests {
     }
 
     /// What the fake router is like.
-    struct World { offline: bool, phones: String, feeds: String, tunnel_get: Option<String> }
+    struct World { offline: bool, phones: String, stale: String, feeds: String, tunnel_get: Option<String> }
     impl Default for World {
-        fn default() -> Self { Self { offline: false, phones: "[]".into(), feeds: "[]".into(), tunnel_get: None } }
+        fn default() -> Self { Self { offline: false, phones: "[]".into(), stale: "[]".into(), feeds: "[]".into(), tunnel_get: None } }
     }
     struct Outcome {
         result: Result<(), String>, state: Snapshot, auths: usize, commands: Vec<String>,
@@ -687,6 +805,10 @@ mod tests {
     /// Runs the whole job against a fake router and returns the job's own
     /// result, so refusals can be asserted too.
     async fn exercise(trusted: bool, world: World, choice: Option<&str>, uplink: Uplink) -> Outcome {
+        exercise_with(trusted, world, uplink, |r| r.phone_choice = choice.map(String::from)).await
+    }
+
+    async fn exercise_with(trusted: bool, world: World, uplink: Uplink, change: impl FnOnce(&mut Request)) -> Outcome {
         use std::sync::atomic::{AtomicUsize, Ordering};
         let key = russh::keys::PrivateKey::random(&mut rand::rng(), russh::keys::Algorithm::Ed25519).unwrap();
         let fingerprint = key.public_key().fingerprint(russh::keys::HashAlg::Sha256).to_string();
@@ -698,16 +820,17 @@ mod tests {
         let calls = Arc::new(Mutex::new(Vec::new()));
         let forwards = Arc::new(Mutex::new(Vec::new()));
         let tunnel_replies = Arc::new(Mutex::new(Vec::new()));
-        let handler = TestServer { auths: auths.clone(), calls: calls.clone(), offline: world.offline, phones: world.phones,
+        let handler = TestServer { auths: auths.clone(), calls: calls.clone(), offline: world.offline, phones: world.phones, stale: world.stale,
             feeds: world.feeds, tunnel_get: world.tunnel_get, forwards: forwards.clone(), tunnel_replies: tunnel_replies.clone(),
             uploads: Default::default() };
         let server = tokio::spawn(async move {
             let (socket, _) = listener.accept().await.unwrap();
             if let Ok(session) = russh::server::run_stream(config, socket, handler).await { let _ = session.await; }
         });
-        let request = Request { username: "root".into(), password: "session-only-password".into(), priority: 1,
-            phone_public_key: KEY.into(), expected_fingerprint: trusted.then_some(fingerprint),
-            phone_choice: choice.map(String::from) };
+        let mut request = Request { username: "root".into(), password: "session-only-password".into(), priority: 1,
+            phone_public_key: KEY.into(), phone_name: None, expected_fingerprint: trusted.then_some(fingerprint),
+            mode: Mode::Register, edit: None, phone_choice: None };
+        change(&mut request);
         let progress = Arc::new(Mutex::new(Snapshot::default()));
         let result = timeout(Duration::from_secs(15), run(socket, request, progress.clone(), uplink)).await.unwrap();
         server.abort();
@@ -837,6 +960,115 @@ mod tests {
         assert!(commands.iter().any(|c| c.contains("register '") && c.ends_with(" 1")));
     }
 
+    fn named(interface: &str, priority: u32, label: &str) -> String {
+        format!("{{\"interface\":\"{interface}\",\"priority\":{priority},\"label\":\"{label}\",\"handshakeAgeSeconds\":null,\"current\":false}}")
+    }
+
+    #[tokio::test]
+    async fn registering_sends_the_phone_name_after_the_replace_slot_or_a_dash() {
+        let list = phones(&[phone("wg0", 5, false), phone("wg1", 7, false)]);
+        let o = exercise_with(true, World { phones: list.clone(), ..World::default() }, no_uplink(), |r| { r.phone_choice = Some("new".into()); r.phone_name = Some("Pixel-8".into()); }).await;
+        o.result.unwrap();
+        assert!(o.commands.iter().any(|c| c.contains("register '") && c.ends_with(" 1 - Pixel-8")), "{:?}", o.commands);
+        let o = exercise_with(true, World { phones: list, ..World::default() }, no_uplink(), |r| { r.phone_choice = Some("wg1".into()); r.phone_name = Some("Pixel-8".into()); }).await;
+        o.result.unwrap();
+        assert!(o.commands.iter().any(|c| c.contains("register '") && c.ends_with(" 1 wg1 Pixel-8")));
+    }
+
+    #[test]
+    fn device_names_become_names_the_router_accepts() {
+        assert_eq!(sanitize_name("Pixel 8 Pro").as_deref(), Some("Pixel-8-Pro"));
+        assert_eq!(sanitize_name("  iPlay60 mini Turbo ").as_deref(), Some("iPlay60-mini-Turbo"));
+        assert_eq!(sanitize_name("Bob's phone; rm -rf /").as_deref(), Some("Bob-s-phone--rm--rf"));
+        assert_eq!(sanitize_name("???"), None);
+        assert!(sanitize_name(&"a".repeat(200)).unwrap().len() <= 64);
+        assert!(valid_name("Pixel-8") && !valid_name("bad name") && !valid_name(""));
+    }
+
+    #[tokio::test]
+    async fn an_unfinished_slot_is_offered_for_repair_and_repairing_runs_before_the_add() {
+        let world = || World { phones: phones(&[phone("wg0", 5, false)]), stale: "[\"wg1\"]".into(), ..World::default() };
+        let o = exercise_with(true, world(), no_uplink(), |_| {}).await;
+        o.result.unwrap();
+        let shown = o.state.phone_options.unwrap();
+        let repair = shown.options.iter().find(|x| x.choice == "repair-wg1").unwrap();
+        assert!(repair.stale && repair.enabled);
+        assert_eq!(shown.default_choice, "new");
+        let o = exercise_with(true, world(), no_uplink(), |r| r.phone_choice = Some("repair-wg1".into())).await;
+        o.result.unwrap();
+        assert_eq!(o.state.state, "success");
+        let repair_at = o.commands.iter().position(|c| c.ends_with("cellbridge-provision.sh repair wg1")).expect("repair ran");
+        let register_at = o.commands.iter().position(|c| c.contains("register '")).unwrap();
+        assert!(repair_at < register_at);
+        assert!(o.commands[register_at].ends_with(" 1"), "added as a new phone, not a replacement");
+    }
+
+    #[tokio::test]
+    async fn repairing_a_slot_the_router_does_not_call_unfinished_is_refused() {
+        let world = World { phones: phones(&[phone("wg0", 5, false)]), stale: "[]".into(), ..World::default() };
+        let o = exercise_with(true, world, no_uplink(), |r| r.phone_choice = Some("repair-wg1".into())).await;
+        assert!(o.result.is_err());
+        assert!(!o.commands.iter().any(|c| c.contains(" repair ") || c.contains("register '")));
+    }
+
+    fn phones_job(edit: Option<Edit>) -> impl FnOnce(&mut Request) {
+        move |r| { r.mode = Mode::Phones; r.edit = edit; r.phone_public_key.clear(); r.priority = 0; }
+    }
+    fn two_phones() -> World {
+        World { phones: phones(&[named("wg0", 1, "Pixel-8"), named("wg1", 2, "Tablet")]), stale: "[\"wg2\"]".into(), ..World::default() }
+    }
+
+    #[tokio::test]
+    async fn the_phones_job_lists_phones_and_unfinished_slots_without_changing_anything() {
+        let o = exercise_with(true, two_phones(), no_uplink(), phones_job(None)).await;
+        o.result.unwrap();
+        assert_eq!(o.state.state, "phones");
+        let view = o.state.phones.unwrap();
+        assert_eq!(view.phones.iter().map(|p| (p.interface.as_str(), p.label.as_str())).collect::<Vec<_>>(), [("wg0", "Pixel-8"), ("wg1", "Tablet")]);
+        assert_eq!(view.stale, ["wg2"]);
+        assert!(!o.commands.iter().any(|c| c.contains("check-internet") || c.contains(" register ") || c.contains("set-phone") || c.contains(" repair ")));
+    }
+
+    #[tokio::test]
+    async fn updating_a_phone_saves_it_then_lists_again() {
+        let edit = Edit::Update { interface: "wg1".into(), priority: 4, name: "Kitchen-tablet".into() };
+        let o = exercise_with(true, two_phones(), no_uplink(), phones_job(Some(edit))).await;
+        o.result.unwrap();
+        assert_eq!(o.state.state, "phones");
+        let save = o.commands.iter().position(|c| c.ends_with("set-phone wg1 4 Kitchen-tablet")).expect("saved");
+        assert!(o.commands[save + 1..].iter().any(|c| c.contains("list-phones")), "lists again after saving");
+    }
+
+    #[tokio::test]
+    async fn a_priority_another_phone_holds_a_bad_name_and_a_missing_phone_are_refused_before_the_router_is_touched() {
+        for (edit, wanted) in [
+            (Edit::Update { interface: "wg1".into(), priority: 1, name: "Tablet".into() }, "already used"),
+            (Edit::Update { interface: "wg1".into(), priority: 11, name: "Tablet".into() }, "1 to 10"),
+            (Edit::Update { interface: "wg1".into(), priority: 3, name: "bad name".into() }, "letters"),
+            (Edit::Update { interface: "wg5".into(), priority: 3, name: "x".into() }, "no longer"),
+            (Edit::Repair { interface: "wg1".into() }, "nothing was changed"),
+        ] {
+            let o = exercise_with(true, two_phones(), no_uplink(), phones_job(Some(edit))).await;
+            assert!(o.result.unwrap_err().contains(wanted), "{wanted}");
+            assert!(!o.commands.iter().any(|c| c.contains("set-phone") || c.contains(" repair ")));
+        }
+    }
+
+    #[tokio::test]
+    async fn repairing_from_the_phones_screen_removes_only_an_unfinished_slot() {
+        let o = exercise_with(true, two_phones(), no_uplink(), phones_job(Some(Edit::Repair { interface: "wg2".into() }))).await;
+        o.result.unwrap();
+        assert!(o.commands.iter().any(|c| c.ends_with("cellbridge-provision.sh repair wg2")));
+        assert_eq!(o.state.state, "phones");
+    }
+
+    #[test]
+    fn a_listing_without_unfinished_slots_still_parses_and_a_bad_slot_name_is_refused() {
+        assert!(parse_listing(b"CELLBRIDGE-PHONES:{\"phones\":[]}\n").unwrap().1.is_empty());
+        assert_eq!(parse_listing(b"CELLBRIDGE-PHONES:{\"phones\":[],\"stale\":[\"wg1\"]}\n").unwrap().1, ["wg1"]);
+        assert!(parse_listing(b"CELLBRIDGE-PHONES:{\"phones\":[],\"stale\":[\"eth0\"]}\n").is_err());
+    }
+
     fn entries(spec: &[(&str, u32)]) -> Vec<PhoneEntry> {
         spec.iter().map(|(i, p)| PhoneEntry { interface: (*i).into(), priority: *p, label: String::new(),
             handshake_age_seconds: None, current: false }).collect()
@@ -847,7 +1079,7 @@ mod tests {
 
     #[test]
     fn options_suggest_a_free_priority_for_a_new_phone() {
-        let choice = phone_choice(&entries(&[("wg0", 1), ("wg1", 2)]));
+        let choice = phone_choice(&entries(&[("wg0", 1), ("wg1", 2)]), &[]);
         assert_eq!(option(&choice, "new").suggested_priority, 3);
         assert!(option(&choice, "new").enabled);
         assert!(!choice.full);
@@ -856,7 +1088,7 @@ mod tests {
 
     #[test]
     fn replacing_keeps_the_old_priority_when_the_app_can_offer_it() {
-        let choice = phone_choice(&entries(&[("wg0", 5), ("wg1", 7)]));
+        let choice = phone_choice(&entries(&[("wg0", 5), ("wg1", 7)]), &[]);
         assert_eq!(option(&choice, "wg1").suggested_priority, 7);
         assert_eq!(option(&choice, "wg0").suggested_priority, 5);
     }
@@ -865,7 +1097,7 @@ mod tests {
     fn legacy_priorities_above_ten_get_the_lowest_free_one() {
         let phones: Vec<(String, u32)> = (0..8).map(|n| (format!("wg{n}"), 10 * (n + 1))).collect();
         let spec: Vec<(&str, u32)> = phones.iter().map(|(i, p)| (i.as_str(), *p)).collect();
-        let choice = phone_choice(&entries(&spec));
+        let choice = phone_choice(&entries(&spec), &[]);
         // wg1 has 20, which cannot be offered; 10 belongs to wg0, so 1 is the lowest free.
         assert_eq!(option(&choice, "wg1").suggested_priority, 1);
         // wg0 has 10, which can be offered and is its own.
@@ -876,7 +1108,7 @@ mod tests {
     fn a_full_router_cannot_add_and_defaults_to_the_first_phone() {
         let spec: Vec<(String, u32)> = (0..8).map(|n| (format!("wg{n}"), n + 1)).collect();
         let spec: Vec<(&str, u32)> = spec.iter().map(|(i, p)| (i.as_str(), *p)).collect();
-        let choice = phone_choice(&entries(&spec));
+        let choice = phone_choice(&entries(&spec), &[]);
         assert!(choice.full);
         assert_eq!(choice.limit, 8);
         assert!(!option(&choice, "new").enabled);
@@ -1009,7 +1241,7 @@ mod tests {
         let _ = timeout(Duration::from_secs(300), async {
             loop {
                 let (socket, _) = listener.accept().await.unwrap();
-                let handler = TestServer { calls: Arc::new(Mutex::new(Vec::new())), phones: "[]".into(), feeds: "[]".into(), tunnel_get: None,
+                let handler = TestServer { calls: Arc::new(Mutex::new(Vec::new())), phones: "[]".into(), stale: "[]".into(), feeds: "[]".into(), tunnel_get: None,
                     forwards: Arc::default(), tunnel_replies: Arc::default(),
                     auths: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
                     offline: !std::path::Path::new("/tmp/opencode/cellbridge-fixture-online").exists(),
