@@ -15,6 +15,8 @@ void main() {
         started.add({'host': host, 'port': port, 'request': jsonDecode(requestJson)}),
     rustSnapshot: () async => '{"state":"idle","logs":[]}',
     rustCancel: () async {},
+    // Stands in for the core's rule so the test shows what the API hands it.
+    defaultAddress: ({String? gateway}) async => gateway ?? 'core-default',
   );
 
   setUp(() {
@@ -27,6 +29,11 @@ void main() {
     final a = api(routes: 'default dev clat scope link metric 12000\n'
         'default via 192.168.8.1 dev wlan0 proto dhcp metric 600\n');
     expect(await a.gateway(), '192.168.8.1');
+  });
+
+  test('with no Wi-Fi default route the core is asked for the default address', () async {
+    final a = api(routes: 'default dev clat scope link metric 12000\n');
+    expect(await a.gateway(), 'core-default');
   });
 
   test('keeps the identity and host pins', () async {
@@ -42,11 +49,11 @@ void main() {
   test('sends the address apart from the request', () async {
     await api().start({
       'host': '192.168.8.1', 'port': 22, 'username': 'root', 'password': 'pw',
-      'priority': 1, 'phonePublicKey': 'pub', 'expectedFingerprint': null,
+      'priority': 1, 'phonePublicKey': 'pub', 'expectedFingerprint': null, 'phoneChoice': 'wg1',
     });
     expect(started.single['host'], '192.168.8.1');
     expect(started.single['port'], 22);
     expect((started.single['request'] as Map).keys,
-        unorderedEquals(['username', 'password', 'priority', 'phonePublicKey', 'expectedFingerprint']));
+        unorderedEquals(['username', 'password', 'priority', 'phonePublicKey', 'expectedFingerprint', 'phoneChoice']));
   });
 }

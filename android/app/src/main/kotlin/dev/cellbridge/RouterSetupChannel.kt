@@ -47,13 +47,19 @@ class RouterSetupLease : AutoCloseable {
     }
 }
 
+/** Whether a router setup snapshot is in a state where the job is still working. */
+internal fun isRunning(snapshot: String): Boolean = try {
+    JSONObject(snapshot).optString("state") in setOf("connecting", "uploading", "checkingInternet", "listingPhones", "registering")
+} catch (_: Exception) { false }
+
 /**
- * The Wi-Fi link's IPv4 next-hop: the first route with an IPv4 gateway.
- * Connected routes carry a null gateway and are skipped, so this yields the
- * default gateway rather than the on-link network.
+ * The Wi-Fi link's IPv4 next-hop: the first route with a real IPv4 gateway.
+ * Connected routes report no gateway as null or the unspecified address
+ * 0.0.0.0, and both are skipped, so this yields the default gateway rather than
+ * the on-link network.
  */
 internal fun firstIpv4Gateway(gateways: List<InetAddress?>): String? =
-    gateways.firstOrNull { it is Inet4Address }?.hostAddress
+    gateways.firstOrNull { it is Inet4Address && !it.isAnyLocalAddress }?.hostAddress
 
 /** Android owns network selection/storage; all SSH and scripts run in Rust. */
 class RouterSetupChannel(
@@ -86,11 +92,20 @@ class RouterSetupChannel(
                 }
                 "gateway" -> {
                     val wifi = NetworkBinder(cm).wifiNetwork()
-                    val gateways = wifi?.let { cm.getLinkProperties(it)?.routes?.map { route -> route.gateway } }
-                    result.success(firstIpv4Gateway(gateways ?: emptyList()) ?: "192.168.8.1")
+                    // Default routes first, so a more specific static route's hop never wins.
+                    val gateways = wifi?.let {
+                        cm.getLinkProperties(it)?.routes?.sortedByDescending { route -> route.isDefaultRoute }?.map { route -> route.gateway }
+                    }
+                    // No guess is fine: the core supplies the default address.
+                    result.success(firstIpv4Gateway(gateways ?: emptyList()))
                 }
                 "start" -> start(call, result)
-                "snapshot" -> result.success(native?.routerSetupSnapshot() ?: "{\"state\":\"idle\",\"logs\":[]}")
+                "snapshot" -> {
+                    val snapshot = native?.routerSetupSnapshot() ?: "{\"state\":\"idle\",\"logs\":[]}"
+                    // The job is over (or paused for the user) once it leaves its running states.
+                    if (!isRunning(snapshot)) releaseCellular()
+                    result.success(snapshot)
+                }
                 "cancel" -> { cancel(); result.success(null) }
                 else -> result.notImplemented()
             }
@@ -106,12 +121,15 @@ class RouterSetupChannel(
         val publicKey = call.argument<String>("phonePublicKey").orEmpty()
         val priority = call.argument<Number>("priority")?.toInt() ?: 0
         val fingerprint = call.argument<String>("expectedFingerprint")
+        val choice = call.argument<String>("phoneChoice")
         require(host.isNotEmpty() && host.length <= 253 && !host.any { it.isWhitespace() } && port in 1..65535)
         require(username.isNotBlank() && username.length <= 128 && password.length <= 4096 && priority in 1..10)
         require(publicKey.length == 44)
+        require(choice == null || choice == "new" || Regex("wg[0-7]").matches(choice))
         val request = JSONObject().put("username", username).put("password", password)
             .put("phonePublicKey", publicKey).put("priority", priority)
-            .put("expectedFingerprint", fingerprint ?: JSONObject.NULL).toString()
+            .put("expectedFingerprint", fingerprint ?: JSONObject.NULL)
+            .put("phoneChoice", choice ?: JSONObject.NULL).toString()
         val token = synchronized(lock) {
             check(!closed && !connecting) { "Router setup already connecting" }
             check(lease.acquire()) { "Disconnect the bridge before setup" }
@@ -148,7 +166,10 @@ class RouterSetupChannel(
                         retained[fd] = active
                     }
                     handedOff = true
-                    core.routerSetup(request, fd)
+                    // The router stays reachable over the Wi-Fi socket above. Everything else this
+                    // process opens during setup (the package proxy) goes out over mobile data.
+                    bindCellular()
+                    try { core.routerSetup(request, fd) } catch (e: Throwable) { releaseCellular(); throw e }
                 }
                 main.post { result.success(null) }
             } catch (_: Exception) {
@@ -165,7 +186,19 @@ class RouterSetupChannel(
         }
     }
 
+    private var cellularBound = false
+
+    private fun bindCellular() = synchronized(lock) {
+        val cellular = NetworkBinder(cm).cellularNetwork() ?: return@synchronized
+        cellularBound = NetworkBinder(cm).bindProcess(cellular)
+    }
+
+    private fun releaseCellular() = synchronized(lock) {
+        if (cellularBound) { cm.bindProcessToNetwork(null); cellularBound = false }
+    }
+
     private fun cancel() = synchronized(lock) {
+        releaseCellular()
         generation++
         connecting = false
         try { socket?.close() } catch (_: Exception) {}

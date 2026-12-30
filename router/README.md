@@ -131,6 +131,9 @@ Wi-Fi**, join the router's Wi-Fi and enter the router address, SSH port, the
   you can copy it for troubleshooting;
 - pauses at **Waiting for router internet** and lets you fix the router's uplink
   and tap **Retry**;
+- when the router already has phones, pauses at **Choose how to add this phone**:
+  add this one as new, or replace a listed phone (reusing its slot and pre-filling
+  its priority). A phone that is already registered skips the question;
 - verifies the router's SSH host fingerprint before sending the password, and
   reuses this phone's identity on retries so it is never registered twice;
 - imports the returned WireGuard settings and saves them.
@@ -192,12 +195,38 @@ programmatic use:
   internet, or when it already has every package setup would download (curl,
   full `ip`, a CA bundle, `wg` and kernel WireGuard): a router whose only uplink
   is the phone being set up has no internet until it is.
-- `register PUBLIC_KEY PRIORITY` takes a `mkdir` lock, re-checks internet, and
-  calls `cellbridge-setup.sh --register --app-output`. `--register` reuses the
-  phone whose public key already matches (otherwise adds the next free phone),
-  so retries never duplicate a phone. `--app-output` sends diagnostics to stderr
+- `list-phones [PUBLIC_KEY]` is read-only. It prints one `CELLBRIDGE-PHONES:` JSON
+  line: each phone's interface, priority, label, seconds since its last
+  handshake (`null` if it never connected) and `current`, true for the phone
+  with the given public key. It carries no key material. The app shows this list
+  after login so the user can add the phone or replace a stale one.
+- `register PUBLIC_KEY PRIORITY [REPLACE_IF]` takes a `mkdir` lock, re-checks
+  internet, and calls `cellbridge-setup.sh --register --app-output`. `--register`
+  reuses the phone whose public key already matches (otherwise adds the next free
+  phone), so retries never duplicate a phone. With `REPLACE_IF` (`wg0`–`wg7`,
+  passed on as `--replace`) a new key takes over that existing phone's slot:
+  same interface, port and subnet, but a fresh preshared key. An unknown slot is
+  refused. `--app-output` sends diagnostics to stderr
   and exactly one `CELLBRIDGE1:` settings line to stdout, containing no phone
   private key. Priorities from the app are 1–10.
+- `feeds` is read-only. It prints one `CELLBRIDGE-FEEDS:` JSON line with the hosts
+  of the router's HTTPS opkg package feeds (HTTP feeds and odd hostnames are
+  left out).
+- **Package proxy.** When `check-internet` says `75` (no internet, packages
+  missing), the app can relay the downloads through the phone's mobile data. It
+  opens an SSH reverse forward to the router's `127.0.0.1:18000` and serves a
+  small HTTPS `GET`-only proxy there, limited to the hosts from `feeds`, 3 MB per
+  file and 4 MB in all. It then runs `register` with
+  `CELLBRIDGE_PROXY=http://127.0.0.1:18000`. With that set, `check-internet`
+  succeeds and **only `opkg`** gets `https_proxy`; nothing else setup starts sees
+  it. `opkg` still verifies package signatures. The proxy exists only for the
+  setup session. With no mobile data the app waits instead, saying so. The setup
+  screen tells the user it may use up to about 3 MB.
+- A first backup taken over a router that is already configured (a firmware
+  update keeps `/etc/config` but removes the backup) has CellBridge's own
+  entries removed from the saved copy, so `revert` removes them instead of
+  restoring them. Settings CellBridge changed without marking them, such as the
+  dnsmasq upstream, cannot be told apart and remain after a revert.
 
 ## How failover works
 

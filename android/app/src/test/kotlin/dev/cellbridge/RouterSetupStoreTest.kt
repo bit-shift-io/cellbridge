@@ -53,4 +53,21 @@ class RouterSetupStoreTest {
         assertNull(firstIpv4Gateway(listOf(null)))
         assertNull(firstIpv4Gateway(listOf(InetAddress.getByName("fe80::1"))))
     }
+
+    @Test fun gateway_ignores_unspecified_hops_android_reports_for_on_link_routes() {
+        val unspecified = InetAddress.getByName("0.0.0.0")
+        val gateway = InetAddress.getByName("192.168.1.1")
+        assertEquals("192.168.1.1", firstIpv4Gateway(listOf(unspecified, gateway)))
+        assertNull(firstIpv4Gateway(listOf(unspecified)))
+    }
+
+    @Test fun cellular_stays_bound_only_while_the_job_is_working() {
+        for (state in listOf("connecting", "uploading", "checkingInternet", "listingPhones", "registering")) {
+            assertTrue(state, isRunning("{\"state\":\"$state\"}"))
+        }
+        for (state in listOf("idle", "success", "error", "hostKey", "choosePhone", "waitingForInternet")) {
+            assertFalse(state, isRunning("{\"state\":\"$state\"}"))
+        }
+        assertFalse(isRunning("not json"))
+    }
 }

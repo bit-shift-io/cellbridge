@@ -10,6 +10,7 @@ import shutil
 from pathlib import Path
 import subprocess
 import tempfile
+import time
 import unittest
 
 ROUTER = Path(__file__).resolve().parents[1]
@@ -131,7 +132,10 @@ elif cmd == "wg":
         count_file.write_text(str(count))
         print("dwdtCnMYpX08FsFyUbJmRd9ML4frwJkqsXf7pR25LCo=" if count == 1 else base64.b64encode(bytes([count]) * 32).decode())
     elif args[0] == "genpsk":
-        print("A" * 43 + "=")
+        count_file = root / "genpsk-count"
+        count = int(count_file.read_text()) + 1 if count_file.exists() else 1
+        count_file.write_text(str(count))
+        print("A" * 43 + "=" if count == 1 else base64.b64encode(bytes([count]) * 32).decode())
     elif args[0] == "pubkey":
         private = sys.stdin.read().strip()
         try:
@@ -152,6 +156,9 @@ elif cmd == "wg":
         if field == "listen-port":
             print(data.get(iface, {}).get("listen_port", "0"))
             sys.exit(0)
+        if field == "latest-handshakes":
+            print("B" * 43 + "=\t" + os.environ.get("HANDSHAKE_EPOCH", "0"))
+            sys.exit(0)
         print("B" * 43 + "=")
 elif cmd == "id":
     print("0")
@@ -161,6 +168,8 @@ elif cmd == "qrencode":
         sys.exit(1)
     print("[QR]")
 elif cmd == "opkg":
+    if os.environ.get("https_proxy"):
+        (root / "opkg-proxy").write_text(os.environ["https_proxy"])
     if os.environ.get("IP_FULL_MISSING") == "1":
         if args[:1] == ["install"] and "ip-full" in args:
             (root / "ip-full-installed").touch()
@@ -304,6 +313,40 @@ esac
             "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n"
             f"   0: 00000000:{port:04X} 00000000:0000 07 00000000:00000000 00:00000000 00000000     0        0 0 1 0000000000000000 0\n"
         )
+
+    def simulate_firmware_flash(self):
+        # A flash keeps /etc/config and drops everything else CellBridge installed.
+        for path in ("etc/cellbridge-installed", "etc/cellbridge-phones.conf",
+                     "usr/sbin/cellbridge-failover", "etc/init.d/cellbridge-failover",
+                     "service-enabled", "service-running"):
+            (self.root / path).unlink()
+        shutil.rmtree(self.root / "etc/cellbridge-backup")
+
+    def owned_entries(self, name):
+        return [section for section, fields in self.config(name).items()
+                if fields.get("cellbridge_managed") == "1" or fields["_type"].startswith("wireguard_")]
+
+    def test_setup_over_a_wiped_install_saves_a_baseline_without_cellbridge_entries(self):
+        self.setup_router()
+        self.simulate_firmware_flash()
+        result = self.run_script("cellbridge-setup.sh", "--phone-public-key", KEY)
+        self.assertIn("baseline", result.stderr + result.stdout)
+        backup = self.root / "etc/cellbridge-backup"
+        saved_network = json.loads((backup / "network").read_text())
+        # Unmarked edits (setup changes wan's metric) cannot be told apart and stay.
+        self.assertEqual(sorted(saved_network), sorted(json.loads(self.originals["network"])))
+        self.assertEqual(
+            [s for s, f in saved_network.items() if f.get("cellbridge_managed") == "1" or f["_type"].startswith("wireguard_")], [])
+        saved_firewall = json.loads((backup / "firewall").read_text())
+        self.assertEqual(
+            [s for s, f in saved_firewall.items() if f.get("cellbridge_managed") == "1" or f.get("name") == "vpn"], [])
+        self.assertFalse((backup / "preexisting-wg0").exists())
+        # The live router keeps its phone, so a re-run is not a second phone.
+        self.assertTrue(self.owned_entries("network"))
+
+    def test_first_install_reports_no_reconstructed_baseline(self):
+        result = self.run_script("cellbridge-setup.sh", "--phone-public-key", KEY)
+        self.assertNotIn("baseline", result.stderr + result.stdout)
 
     def test_scripts_use_no_tr_character_classes(self):
         # BusyBox tr on OpenWrt takes '[:space:]' as the characters [ : s p a c e ],
@@ -917,6 +960,117 @@ esac
         self.assertEqual((self.root / "etc/config/network").read_bytes(), before)
         for priority in ("0", "11", "x"):
             self.run_script("cellbridge-provision.sh", "register", other, priority, success=False)
+
+    def provisioned_peers(self, interface="wg0"):
+        return [v for v in self.config("network").values() if v["_type"] == f"wireguard_{interface}"]
+
+    def test_provision_lists_phones_without_secrets(self):
+        self.run_script("cellbridge-provision.sh", "register", PHONE_PUBLIC, "5")
+        self.env["HANDSHAKE_EPOCH"] = str(int(time.time()) - 120)
+        result = self.run_script("cellbridge-provision.sh", "list-phones")
+        lines = [line for line in result.stdout.splitlines() if line.startswith("CELLBRIDGE-PHONES:")]
+        self.assertEqual(len(lines), 1, result.stdout)
+        phones = json.loads(lines[0].removeprefix("CELLBRIDGE-PHONES:"))["phones"]
+        self.assertEqual(len(phones), 1)
+        age = phones[0].pop("handshakeAgeSeconds")
+        self.assertTrue(110 <= age <= 140, age)
+        self.assertEqual(phones, [{"interface": "wg0", "priority": 5, "label": "", "current": False}])
+        for secret in (PHONE_PUBLIC, "A" * 43 + "=", "PrivateKey"):
+            self.assertNotIn(secret, result.stdout + result.stderr)
+
+    def test_provision_list_marks_the_phone_that_is_already_registered(self):
+        self.run_script("cellbridge-provision.sh", "register", PHONE_PUBLIC, "5")
+        self.run_script("cellbridge-provision.sh", "register", "B" * 43 + "=", "7")
+        result = self.run_script("cellbridge-provision.sh", "list-phones", "B" * 43 + "=")
+        line = next(l for l in result.stdout.splitlines() if l.startswith("CELLBRIDGE-PHONES:"))
+        phones = json.loads(line.removeprefix("CELLBRIDGE-PHONES:"))["phones"]
+        self.assertEqual([(p["interface"], p["current"]) for p in phones], [("wg0", False), ("wg1", True)])
+        self.run_script("cellbridge-provision.sh", "list-phones", "not a key", success=False)
+
+    def test_provision_lists_nothing_on_an_unconfigured_router(self):
+        result = self.run_script("cellbridge-provision.sh", "list-phones")
+        self.assertIn('CELLBRIDGE-PHONES:{"phones":[]}', result.stdout)
+        self.assertFalse((self.root / "etc/cellbridge-backup").exists())
+
+    def test_register_replace_reuses_the_slot_and_rotates_the_preshared_key(self):
+        self.run_script("cellbridge-provision.sh", "register", PHONE_PUBLIC, "5")
+        old_psk = self.provisioned_peers()[0]["preshared_key"]
+        result = self.run_script("cellbridge-provision.sh", "register", KEY, "5", "wg0")
+        self.assertEqual(self.phones(), "wg0 10.10.10.1 51820 51821 5 -\n")
+        self.assertNotIn("wg1", self.config("network"))
+        peers = self.provisioned_peers()
+        self.assertEqual([p["public_key"] for p in peers], [KEY])
+        self.assertNotEqual(peers[0]["preshared_key"], old_psk)
+        payload = json.loads(next(l for l in result.stdout.splitlines() if l.startswith("CELLBRIDGE1:")).removeprefix("CELLBRIDGE1:"))
+        self.assertEqual((payload["phonePublicKey"], payload["address"]), (KEY, "10.10.10.2/24"))
+
+    def test_register_replace_retry_is_idempotent(self):
+        self.run_script("cellbridge-provision.sh", "register", PHONE_PUBLIC, "5")
+        self.run_script("cellbridge-provision.sh", "register", KEY, "5", "wg0")
+        psk = self.provisioned_peers()[0]["preshared_key"]
+        self.run_script("cellbridge-provision.sh", "register", KEY, "5", "wg0")
+        self.assertEqual(self.provisioned_peers()[0]["preshared_key"], psk)
+        self.assertEqual(len(self.provisioned_peers()), 1)
+
+    def test_register_replace_refuses_unknown_or_malformed_targets(self):
+        self.run_script("cellbridge-provision.sh", "register", PHONE_PUBLIC, "5")
+        before = (self.root / "etc/config/network").read_bytes()
+        for target in ("wg3", "wg9", "eth0", "wg0;x"):
+            with self.subTest(target=target):
+                self.run_script("cellbridge-provision.sh", "register", KEY, "6", target, success=False)
+                self.assertEqual((self.root / "etc/config/network").read_bytes(), before)
+
+    def test_register_replace_keeps_priority_uniqueness_between_other_phones(self):
+        self.run_script("cellbridge-provision.sh", "register", PHONE_PUBLIC, "5")
+        self.run_script("cellbridge-provision.sh", "register", "B" * 43 + "=", "7")
+        before = (self.root / "etc/config/network").read_bytes()
+        self.run_script("cellbridge-provision.sh", "register", KEY, "5", "wg1", success=False)
+        self.assertEqual((self.root / "etc/config/network").read_bytes(), before)
+        self.run_script("cellbridge-provision.sh", "register", KEY, "7", "wg1")
+        self.assertEqual([p["public_key"] for p in self.provisioned_peers("wg1")], [KEY])
+
+    def write_feeds(self, text):
+        (self.root / "etc/opkg").mkdir(exist_ok=True)
+        (self.root / "etc/opkg.conf").write_text("dest root /\noption overlay_root /overlay\n")
+        (self.root / "etc/opkg/distfeeds.conf").write_text(text)
+
+    def test_provision_lists_the_hosts_of_the_https_package_feeds(self):
+        self.write_feeds(
+            "src/gz core https://feeds.example.net/releases/core\n"
+            "src/gz pub https://feeds.example.net/releases/pub\n"
+            "# src/gz off https://commented.example.net/x\n"
+            "src/gz plain http://insecure.example.net/x\n"
+            "src/gz odd https://bad_host.example.net/x\n"
+            "src/gz ported https://ported.example.net:8443/x\n"
+            "src local https://Other.Example.ORG/packages\n")
+        result = self.run_script("cellbridge-provision.sh", "feeds")
+        self.assertEqual(result.stdout.strip(), 'CELLBRIDGE-FEEDS:["feeds.example.net","other.example.org"]')
+
+    def test_provision_lists_no_feeds_when_there_are_none(self):
+        result = self.run_script("cellbridge-provision.sh", "feeds")
+        self.assertEqual(result.stdout.strip(), "CELLBRIDGE-FEEDS:[]")
+
+    def test_proxy_lets_an_offline_router_with_missing_packages_proceed(self):
+        self.env["NET_OFFLINE"] = "1"
+        (self.root / "etc/ssl/certs/ca-certificates.crt").unlink()
+        self.run_script("cellbridge-provision.sh", "check-internet", success=False)
+        self.env["CELLBRIDGE_PROXY"] = "http://127.0.0.1:18123"
+        result = self.run_script("cellbridge-provision.sh", "check-internet")
+        self.assertIn("phone", result.stderr)
+
+    def test_register_downloads_packages_through_the_proxy_only_for_opkg(self):
+        self.env.update({"NET_OFFLINE": "1", "IP_FULL_MISSING": "1", "CELLBRIDGE_PROXY": "http://127.0.0.1:18123"})
+        self.run_script("cellbridge-provision.sh", "register", KEY, "1")
+        self.assertEqual((self.root / "opkg-proxy").read_text(), "http://127.0.0.1:18123")
+        events = (self.root / "events").read_text()
+        self.assertIn("opkg update", events)
+        self.assertIn("opkg install", events)
+        self.assertEqual(self.phones(), "wg0 10.10.10.1 51820 51821 1 -\n")
+
+    def test_register_without_a_proxy_never_sets_one_for_opkg(self):
+        self.env["IP_FULL_MISSING"] = "1"
+        self.run_script("cellbridge-provision.sh", "register", KEY, "1")
+        self.assertFalse((self.root / "opkg-proxy").exists())
 
     def test_app_output_stdout_is_only_the_machine_payload(self):
         result = self.run_script("cellbridge-setup.sh", "--register", "--app-output",

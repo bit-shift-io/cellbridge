@@ -9,10 +9,26 @@
 #       has every package setup would download. 75 otherwise: callers must
 #       wait and retry rather than proceeding.
 #
-#   sh cellbridge-provision.sh register PHONE_PUBLIC_KEY PRIORITY
+#   sh cellbridge-provision.sh feeds
+#       Read-only. Prints one CELLBRIDGE-FEEDS: JSON line: the hosts of the
+#       router's HTTPS opkg package feeds. The app lets only these be fetched
+#       when it relays downloads for a router with no internet.
+#
+#   With CELLBRIDGE_PROXY=http://127.0.0.1:PORT set, check-internet and register
+#       treat an offline router as able to download: opkg (and only opkg) is
+#       pointed at that proxy, which the app tunnels to the phone's connection.
+#
+#   sh cellbridge-provision.sh list-phones [PHONE_PUBLIC_KEY]
+#       Read-only. Prints one CELLBRIDGE-PHONES: JSON line on stdout: each
+#       phone's interface, priority, label, seconds since its last handshake
+#       (null when it never connected) and whether it is the phone with the
+#       given public key. No key material is included.
+#
+#   sh cellbridge-provision.sh register PHONE_PUBLIC_KEY PRIORITY [REPLACE_IF]
 #       Serialize registration, verify internet, then configure or reuse the
 #       phone whose public key matches. Prints diagnostics on stderr and one
 #       CELLBRIDGE1: setup payload on stdout. PRIORITY is 1-10, 1 highest.
+#       REPLACE_IF (wg0-wg7) puts a new phone in that existing phone's slot.
 set -u
 
 SCRIPT_DIR=$(CDPATH= cd "$(dirname "$0")" && pwd) || exit 1
@@ -61,8 +77,29 @@ check_internet() {
 		log 'Router internet is unavailable, but setup has everything it needs'
 		return 0
 	fi
+	if [ -n "${CELLBRIDGE_PROXY:-}" ]; then
+		log 'Router internet is unavailable; package downloads will use the phone connection'
+		return 0
+	fi
 	log 'Router internet is unavailable; waiting for the user to restore it'
 	return 75
+}
+
+feeds() {
+	hosts=$(cat /etc/opkg.conf /etc/opkg/*.conf 2>/dev/null | awk '
+		$1 == "src" || $1 == "src/gz" {
+			url = $3
+			if (url !~ /^https:\/\//) next
+			sub(/^https:\/\//, "", url)
+			sub(/\/.*/, "", url)
+			if (url !~ /^[A-Za-z0-9.-]+$/) next
+			print tolower(url)
+		}' | sort -u)
+	json=
+	for host in $hosts; do
+		json="$json${json:+,}\"$host\""
+	done
+	printf 'CELLBRIDGE-FEEDS:[%s]\n' "$json"
 }
 
 acquire_lock() {
@@ -76,30 +113,70 @@ acquire_lock() {
 	trap 'exit 143' TERM
 }
 
+list_phones() {
+	own_key=${1:-}
+	case "$own_key" in
+		'') : ;;
+		*[!A-Za-z0-9+/=]*) die "invalid phone public key" ;;
+		*) [ "${#own_key}" -eq 44 ] || die "invalid phone public key" ;;
+	esac
+	[ -f "$SETUP" ] || die "cellbridge-setup.sh must be beside this script"
+	[ -f "$MONITOR" ] || die "cellbridge-failover.sh must be beside this script"
+	inventory=$(sh "$SETUP" --list-phones) || die "cannot read the phone list"
+	now=$(date +%s)
+	json=
+	while read -r iface _ _ _ priority label; do
+		case "$iface" in wg[0-7]) : ;; *) continue ;; esac
+		[ "$label" != - ] || label=
+		stamp=$(wg show "$iface" latest-handshakes 2>/dev/null | awk 'NR==1 {print $2}')
+		case "$stamp" in
+			''|*[!0-9]*|0) age=null ;;
+			*) age=$((now - stamp)); [ "$age" -ge 0 ] || age=0 ;;
+		esac
+		current=false
+		if [ -n "$own_key" ] && [ "$(uci -q get "network.@wireguard_${iface}[0].public_key")" = "$own_key" ]; then
+			current=true
+		fi
+		json="$json${json:+,}{\"interface\":\"$iface\",\"priority\":$priority,\"label\":\"$label\",\"handshakeAgeSeconds\":$age,\"current\":$current}"
+	done <<EOF
+$inventory
+EOF
+	printf 'CELLBRIDGE-PHONES:{"phones":[%s]}\n' "$json"
+}
+
 register() {
 	key=${1:-}
 	priority=${2:-}
+	replace=${3:-}
 	[ -n "$key" ] || die "register needs a phone public key"
 	[ -n "$priority" ] || die "register needs a priority between 1 and 10"
 	case "$priority" in *[!0-9]*) die "priority must be a number between 1 and 10" ;; esac
 	[ "$priority" -ge 1 ] && [ "$priority" -le 10 ] || die "priority must be between 1 and 10"
+	case "$replace" in ''|wg[0-7]) : ;; *) die "the phone to replace must be wg0 through wg7" ;; esac
 	acquire_lock
 	check_internet || exit 75
 	[ -f "$SETUP" ] || die "cellbridge-setup.sh must be beside this script"
 	[ -f "$MONITOR" ] || die "cellbridge-failover.sh must be beside this script"
 	# Not exec: the EXIT trap must outlive the setup call to release the lock.
-	sh "$SETUP" --register --app-output \
-		--phone-public-key "$key" --priority "$priority"
+	if [ -n "$replace" ]; then
+		sh "$SETUP" --register --app-output --replace "$replace" \
+			--phone-public-key "$key" --priority "$priority"
+	else
+		sh "$SETUP" --register --app-output \
+			--phone-public-key "$key" --priority "$priority"
+	fi
 }
 
 # `revert` is intentionally not offered here; recovery stays a deliberate,
 # PC-driven action so an in-app mistake cannot silently tear down routing.
 case "${1:-}" in
 	check-internet) check_internet ;;
+	feeds) feeds ;;
+	list-phones) shift; list_phones "$@" ;;
 	register) shift; register "$@" ;;
 	-h|--help|"")
-		printf 'Usage: %s [check-internet|register KEY PRIORITY]\n' "$0" >&2
+		printf 'Usage: %s [check-internet|feeds|list-phones [KEY]|register KEY PRIORITY [REPLACE_IF]]\n' "$0" >&2
 		[ "${1:-}" = "-h" ] || [ "${1:-}" = "--help" ] || exit 1
 		;;
-	*) printf 'Usage: %s [check-internet|register KEY PRIORITY]\n' "$0" >&2; exit 1 ;;
+	*) printf 'Usage: %s [check-internet|feeds|list-phones [KEY]|register KEY PRIORITY [REPLACE_IF]]\n' "$0" >&2; exit 1 ;;
 esac

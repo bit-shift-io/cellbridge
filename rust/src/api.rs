@@ -72,7 +72,7 @@ pub fn derive_public_key(private_key: String) -> Result<String, String> {
 /// Starts router setup over SSH where this process opens its own connection
 /// to the router (Linux; Android hands over a Wi-Fi-bound socket through JNI
 /// instead). `request_json` is the setup request without the address:
-/// username, password, priority, phonePublicKey, expectedFingerprint.
+/// username, password, priority, phonePublicKey, expectedFingerprint, phoneChoice.
 pub fn start_router_setup(host: String, port: u16, request_json: String) -> Result<(), String> {
     use std::net::ToSocketAddrs;
     if host.is_empty() || host.len() > 253 || host.contains(char::is_whitespace) || port == 0 {
@@ -87,6 +87,19 @@ pub fn start_router_setup(host: String, port: u16, request_json: String) -> Resu
         .map_err(|_| "SSH connection failed. Check Wi-Fi, router address and port, then retry.")?;
     let request = serde_json::from_str(&request_json).map_err(|_| "Invalid router setup input")?;
     crate::provisioning::start(crate::native::runtime()?, socket, request)
+}
+
+/// The router address to prefill. `gateway` is the platform's best guess at the
+/// Wi-Fi gateway; an unusable one (none, `0.0.0.0`, not IPv4) yields the usual
+/// router default.
+pub fn router_default_address(gateway: Option<String>) -> String {
+    crate::provisioning::default_router_address(gateway)
+}
+
+/// The most mobile data (in MB, rounded up) router setup may use when it has to
+/// download the router's packages through this device. The setup screen shows it.
+pub fn router_setup_data_use_mb() -> u32 {
+    crate::provisioning::PROXY_DATA_USE_MB
 }
 
 /// The router setup job's progress, as JSON.

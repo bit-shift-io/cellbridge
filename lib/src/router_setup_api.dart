@@ -19,9 +19,15 @@ abstract class RouterSetupApi {
 }
 
 class AndroidRouterSetupApi implements RouterSetupApi {
-  const AndroidRouterSetupApi({this.channel = const MethodChannel('dev.cellbridge/router-setup')});
+  const AndroidRouterSetupApi({
+    this.channel = const MethodChannel('dev.cellbridge/router-setup'),
+    this.defaultAddress = rust.routerDefaultAddress,
+  });
   final MethodChannel channel;
-  @override Future<String> gateway() async => await channel.invokeMethod<String>('gateway') ?? '192.168.8.1';
+  final Future<String> Function({String? gateway}) defaultAddress;
+  /// The platform reports the Wi-Fi gateway; the core decides what to prefill.
+  @override Future<String> gateway() async =>
+      defaultAddress(gateway: await channel.invokeMethod<String>('gateway'));
   @override Future<String?> readIdentity() => channel.invokeMethod<String>('identity');
   @override Future<void> saveIdentity(String key) => channel.invokeMethod<void>('saveIdentity', {'privateKey': key});
   @override Future<String?> hostPin(String endpoint) => channel.invokeMethod<String>('hostPin', {'endpoint': endpoint});
@@ -44,6 +50,7 @@ class LinuxRouterSetupApi implements RouterSetupApi {
     this.rustStart = rust.startRouterSetup,
     this.rustSnapshot = rust.routerSetupSnapshot,
     this.rustCancel = rust.cancelRouterSetup,
+    this.defaultAddress = rust.routerDefaultAddress,
   }) : configDir =
            configDir ??
            '${Platform.environment['XDG_CONFIG_HOME'] ?? '${Platform.environment['HOME']}/.config'}/cellbridge';
@@ -53,6 +60,7 @@ class LinuxRouterSetupApi implements RouterSetupApi {
   final Future<void> Function({required String host, required int port, required String requestJson}) rustStart;
   final Future<String> Function() rustSnapshot;
   final Future<void> Function() rustCancel;
+  final Future<String> Function({String? gateway}) defaultAddress;
 
   File get _file => File('$configDir/router-setup.json');
 
@@ -79,7 +87,7 @@ class LinuxRouterSetupApi implements RouterSetupApi {
   Future<String> gateway() async {
     final result = await run('ip', ['-4', 'route', 'show', 'default']);
     final match = RegExp(r'default via (\d+\.\d+\.\d+\.\d+)').firstMatch('${result.stdout}');
-    return match?.group(1) ?? '192.168.8.1';
+    return defaultAddress(gateway: match?.group(1));
   }
 
   @override
@@ -101,7 +109,7 @@ class LinuxRouterSetupApi implements RouterSetupApi {
     host: input['host'] as String,
     port: input['port'] as int,
     requestJson: jsonEncode({
-      for (final key in ['username', 'password', 'priority', 'phonePublicKey', 'expectedFingerprint'])
+      for (final key in ['username', 'password', 'priority', 'phonePublicKey', 'expectedFingerprint', 'phoneChoice'])
         key: input[key],
     }),
   );

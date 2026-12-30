@@ -57,7 +57,7 @@ Future<String> derivePublicKey({required String privateKey}) =>
 /// Starts router setup over SSH where this process opens its own connection
 /// to the router (Linux; Android hands over a Wi-Fi-bound socket through JNI
 /// instead). `request_json` is the setup request without the address:
-/// username, password, priority, phonePublicKey, expectedFingerprint.
+/// username, password, priority, phonePublicKey, expectedFingerprint, phoneChoice.
 Future<void> startRouterSetup({
   required String host,
   required int port,
@@ -67,6 +67,17 @@ Future<void> startRouterSetup({
   port: port,
   requestJson: requestJson,
 );
+
+/// The router address to prefill. `gateway` is the platform's best guess at the
+/// Wi-Fi gateway; an unusable one (none, `0.0.0.0`, not IPv4) yields the usual
+/// router default.
+Future<String> routerDefaultAddress({String? gateway}) =>
+    RustLib.instance.api.crateApiRouterDefaultAddress(gateway: gateway);
+
+/// The most mobile data (in MB, rounded up) router setup may use when it has to
+/// download the router's packages through this device. The setup screen shows it.
+Future<int> routerSetupDataUseMb() =>
+    RustLib.instance.api.crateApiRouterSetupDataUseMb();
 
 /// The router setup job's progress, as JSON.
 Future<String> routerSetupSnapshot() =>

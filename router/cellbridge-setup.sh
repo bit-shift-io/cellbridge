@@ -90,6 +90,8 @@ NETWORK_OPTIONS=0
 DNS_EXPLICIT=0
 REGISTER=0
 APP_OUTPUT=0
+REPLACE_IF=
+ROTATE_PSK=0
 
 # In app mode every diagnostic goes to stderr; the sole machine-readable
 # setup payload is the only thing written to stdout, so the phone can parse
@@ -103,6 +105,13 @@ msg()  {
 }
 warn() { printf 'warning: %s\n' "$*" >&2; }
 die()  { printf 'error: %s\n' "$*" >&2; exit 1; }
+
+# The phone may relay package downloads for a router with no internet (see
+# cellbridge-provision.sh). Only opkg sees the proxy; nothing else this script
+# starts inherits it.
+if [ -n "${CELLBRIDGE_PROXY:-}" ]; then
+	opkg() { https_proxy=$CELLBRIDGE_PROXY http_proxy=$CELLBRIDGE_PROXY command opkg "$@"; }
+fi
 
 is_wireguard_key() {
 	[ "${#1}" -eq 44 ] || return 1
@@ -175,6 +184,7 @@ Usage:
 Options:
   --add-phone              add the lowest free phone index (up to 8 phones)
   --phone wgN              target an existing phone (default wg0)
+  --replace wgN            with --register: put the new phone in this phone's slot
   --priority N             unique preference; lower is preferred
   --label NAME             display token (letters, digits, dot, dash, underscore)
   --list-phones            read-only list of configured phones
@@ -226,6 +236,10 @@ while [ $# -gt 0 ]; do
 	--register) REGISTER=1; shift ;;
 	--app-output) APP_OUTPUT=1; shift ;;
 	--list-phones) LIST_PHONES=1; shift ;;
+	--replace)
+		[ $# -ge 2 ] || die "--replace needs a value"
+		REPLACE_IF=$2
+		shift 2 ;;
 	--phone|--priority|--label)
 		[ $# -ge 2 ] || die "$1 needs a value"
 		[ -n "$2" ] || die "$1 needs a nonempty value"
@@ -310,6 +324,10 @@ done
 [ "$ADD_PHONE$PHONE_EXPLICIT" != 11 ] || die "--add-phone and --phone are mutually exclusive"
 [ "$REGISTER" = 0 ] || [ "$ADD_PHONE" = 0 ] || die "--register and --add-phone are mutually exclusive"
 [ "$REGISTER" = 0 ] || [ "$PHONE_EXPLICIT" = 0 ] || die "--register and --phone are mutually exclusive"
+if [ -n "$REPLACE_IF" ]; then
+	[ "$REGISTER" = 1 ] || die "--replace is only supported with --register"
+	case "$REPLACE_IF" in wg[0-7]) : ;; *) die "--replace must be wg0 through wg7" ;; esac
+fi
 if [ "$REGISTER" = 1 ]; then
 	[ "$MANUAL_PHONE_KEY" = 1 ] || die "--register needs --phone-public-key"
 fi
@@ -421,6 +439,14 @@ if [ "$REGISTER" = 1 ]; then
 		WG_IF=$matching
 		PHONE_EXPLICIT=1
 		msg "Reusing existing phone $WG_IF for the supplied public key"
+	elif [ -n "$REPLACE_IF" ]; then
+		# Replace keeps the slot (interface, port, subnet) and swaps the phone.
+		printf '%s\n' "$phones" | awk -v name="$REPLACE_IF" '$1==name {found=1} END {exit !found}' ||
+			die "cannot replace $REPLACE_IF: it is not a CellBridge phone on this router"
+		WG_IF=$REPLACE_IF
+		PHONE_EXPLICIT=1
+		ROTATE_PSK=1
+		msg "Replacing phone $WG_IF with the supplied public key"
 	else
 		# The first phone must run normal global router setup. Only subsequent
 		# phones use the non-disruptive add-phone path.
@@ -522,6 +548,29 @@ done
 # Snapshot
 # ---------------------------------------------------------------------------
 
+# A firmware update keeps /etc/config but drops the backup, so a first snapshot
+# can be taken over an install that is already configured. Remove what CellBridge
+# owns from the saved copy so revert really removes it, rather than restoring it.
+# Owned: sections marked cellbridge_managed, and the WireGuard peers of owned
+# interfaces. Unmarked edits (the dnsmasq upstream) cannot be told apart and stay.
+strip_owned_from_backup() {
+	_stripped=0
+	for _iface in $(uci -q -c "$STATE_DIR" show network |
+		sed -n "s/^network\.\([A-Za-z0-9_]*\)\.cellbridge_managed='1'\$/\1/p"); do
+		while uci -q -c "$STATE_DIR" delete "network.@wireguard_${_iface}[0]"; do :; done
+		uci -q -c "$STATE_DIR" delete "network.$_iface" || return 1
+		_stripped=1
+	done
+	for _section in $(uci -q -c "$STATE_DIR" show firewall |
+		sed -n "s/^firewall\.\([A-Za-z0-9_]*\)\.cellbridge_managed='1'\$/\1/p"); do
+		uci -q -c "$STATE_DIR" delete "firewall.$_section" || return 1
+		_stripped=1
+	done
+	[ "$_stripped" = 0 ] && return 0
+	uci -q -c "$STATE_DIR" commit network && uci -q -c "$STATE_DIR" commit firewall || return 1
+	msg "Existing CellBridge configuration found without a backup: rebuilt the baseline without it"
+}
+
 # Take the snapshot exactly once and never overwrite an earlier payload.
 # Incomplete/damaged new-format snapshots require explicit repair.
 copy_snapshot_file() {
@@ -611,6 +660,9 @@ take_snapshot() {
 			msg "Backed up /etc/config/$cfg"
 		fi
 	done
+	if [ "$first_snapshot" = 1 ]; then
+		strip_owned_from_backup || die "cannot rebuild the baseline without CellBridge entries"
+	fi
 	# Optional configuration and managed files need presence markers as well
 	# as copies: revert must distinguish originally absent from a lost backup.
 	if [ ! -f "$STATE_DIR/kmwan-snapshot" ]; then
@@ -684,7 +736,7 @@ take_snapshot() {
 	# may have an older CellBridge (or other WireGuard) config in the backup.
 	if [ "$first_snapshot" = 1 ] &&
 		[ ! -f "$STATE_DIR/preexisting-wg0" ] &&
-		[ -n "$(uci -q get "network.$WG_IF")" ]; then
+		[ -n "$(uci -q -c "$STATE_DIR" get "network.$WG_IF")" ]; then
 		: > "$STATE_DIR/preexisting-wg0"
 		warn "$WG_IF already exists; the snapshot includes that previous config"
 	fi
@@ -942,6 +994,8 @@ configure_network() {
 	had_peer=0
 	uci -q get "network.@wireguard_$WG_IF[0]" >/dev/null 2>&1 && had_peer=1
 	peer_psk=$(uci -q get "network.@wireguard_$WG_IF[0].preshared_key")
+	# A replaced phone must not keep the old phone's preshared key.
+	[ "$ROTATE_PSK" = 0 ] || peer_psk=
 	if is_wireguard_key "$peer_psk"; then
 		msg "Reusing the existing peer preshared key"
 	else
@@ -949,7 +1003,7 @@ configure_network() {
 		is_wireguard_key "$peer_psk" ||
 			die "generated preshared key has an unexpected shape"
 		msg "Generated a new peer preshared key"
-		if [ "$had_peer" = 1 ]; then
+		if [ "$had_peer" = 1 ] && [ "$ROTATE_PSK" = 0 ]; then
 			warn "the existing peer had no usable preshared key; update any previously configured phone with the new PresharedKey or re-scan the QR"
 		fi
 	fi
