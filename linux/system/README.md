@@ -45,10 +45,10 @@ On Linux the app's backend is this service, not the Rust gateway:
 - **Set up router over Wi-Fi** works as on Android: the Rust core opens the
   SSH connection to the router itself. Its phone key and host-key pins are
   kept in `~/.config/cellbridge/router-setup.json` (owner-only).
-- Without a camera scanner, **Paste router setup** takes the
+- **Paste router setup** takes the
   `CELLBRIDGE1:{...}` line `cellbridge-setup.sh` prints with its QR.
 
-To build and install from a PC, as `flutter install` does over adb:
+To build and install from a PC, as `adb install` does for Android:
 
     tool/phone-install.sh [--release] [user@phone]
 
@@ -56,12 +56,10 @@ or, to also open the app on the phone afterwards, `./run_linux_phone.sh` from th
 project directory (`debug` for a quicker build, `--logs` to follow its log).
 `./run_phone.sh` picks that script or `run_adb.sh` by which phone is connected.
 
-It copies the source over ssh, builds on the phone (Flutter does not
-cross-build Linux apps for aarch64), and installs the app to `/opt/cellbridge`
-with its desktop entry, this directory's service, polkit rule and units, and
-enables `cellbridge-autostart`. The phone needs the Flutter SDK (default
-`/var/tmp/flutter-sdk`), clang, cmake, ninja, GTK 3 headers, rustup and
-wireguard-tools.
+It copies the source over ssh, builds on the phone with cargo, and installs
+the app to `/opt/cellbridge` with its desktop entry, this directory's service,
+polkit rule and units, and enables `cellbridge-autostart`. The phone needs a
+Rust toolchain, a C compiler and wireguard-tools.
 
 By hand: `sudo make install` here, then `systemctl --global enable
 cellbridge-autostart`.

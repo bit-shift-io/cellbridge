@@ -3,8 +3,9 @@
 
 use cellbridge_core::{BridgeConfig, BridgeStatus, Stats};
 
-#[cfg(target_os = "android")]
 pub mod android;
+#[cfg(target_os = "android")]
+mod jni_host;
 pub mod desktop;
 
 /// All methods block briefly; the app calls the slow ones off the UI thread.
@@ -49,7 +50,7 @@ pub trait Platform: Send + Sync + 'static {
 pub fn current() -> std::sync::Arc<dyn Platform> {
     #[cfg(target_os = "android")]
     {
-        std::sync::Arc::new(android::AndroidPlatform::new())
+        std::sync::Arc::new(android::AndroidPlatform::new(jni_host::JniHost))
     }
     #[cfg(not(target_os = "android"))]
     {

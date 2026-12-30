@@ -18,6 +18,11 @@ use iced::{Element, Subscription, Theme};
 use message::Message;
 use std::time::Duration;
 
+// The headless service's JNI entry points live in the core; naming them here keeps
+// them in this library's exports.
+#[cfg(target_os = "android")]
+pub use cellbridge_core::android_jni::*;
+
 #[cfg(target_os = "android")]
 #[unsafe(no_mangle)]
 fn android_main(app: iced_android::AndroidApp) {
@@ -68,6 +73,14 @@ pub fn run() -> iced::Result {
         .style(|_: &App, _| iced::theme::Style { background_color: theme::palette(true).background, text_color: theme::palette(true).on_surface })
         .scale_factor(|app: &App| app.scale)
         .default_font(iced_android::DEFAULT_FONT);
+    #[cfg(target_os = "linux")]
+    {
+        // The desktop entry's StartWMClass matches this.
+        app = app.window(iced::window::Settings {
+            platform_specific: iced::window::settings::PlatformSpecific { application_id: "dev.cellbridge.cellbridge".into(), ..Default::default() },
+            ..Default::default()
+        });
+    }
     for font in iced_android::fonts() {
         app = app.font(font);
     }

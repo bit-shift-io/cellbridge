@@ -3,7 +3,7 @@
 # Usage: run_adb.sh [release|debug] [--logs]
 #   release (default)  optimized arm64 APK; what you want to judge real behavior
 #   debug              faster to build, but the Rust code is unoptimized
-#   --logs             after launching, tail the app's Flutter/native log
+#   --logs             after launching, tail the app's log
 # Needs no internet: everything is built from local sources and caches.
 # Set ANDROID_SERIAL to pick a device when several are attached.
 # Adapted from qlaunch/pige (bitshift, MIT).
@@ -59,31 +59,17 @@ fi
 export JAVA_HOME
 echo "JDK: $JAVA_HOME"
 
-# A terminal opened from a launcher may not have flutter on PATH.
-if ! command -v flutter >/dev/null 2>&1; then
-  for dir in "$HOME/Projects/flutter/bin" "$HOME/flutter/bin" "$HOME/development/flutter/bin" /opt/flutter/bin; do
-    if [[ -x "$dir/flutter" ]]; then PATH="$dir:$PATH"; break; fi
-  done
-fi
-if ! command -v flutter >/dev/null 2>&1; then
-  echo "flutter not found. Add its bin directory to PATH." >&2
-  exit 1
-fi
-
 cd "$ROOT"
-if [ "$MODE" = release ]; then
-  flutter build apk --release --target-platform android-arm64
-  APK="$ROOT/build/app/outputs/flutter-apk/app-release.apk"
-else
+if [ "$MODE" = debug ]; then
   echo "run_adb: building a DEBUG build: the Rust code is unoptimized." >&2
-  flutter build apk --debug --target-platform android-arm64
-  APK="$ROOT/build/app/outputs/flutter-apk/app-debug.apk"
 fi
+bash "$ROOT/scripts/build.sh" "$MODE"
+APK="$ROOT/build/app/outputs/apk/$MODE/app-$MODE.apk"
 
 # -r keeps the app's saved keys and settings (needs the same signing key).
 adb -s "$SERIAL" install -r "$APK"
 adb -s "$SERIAL" shell am start -W -n "$APP_ID/.MainActivity"
 
 if [ "$LOGS" = 1 ]; then
-  exec adb -s "$SERIAL" logcat -s flutter CellBridge
+  exec adb -s "$SERIAL" logcat -s cellbridge CellBridge
 fi

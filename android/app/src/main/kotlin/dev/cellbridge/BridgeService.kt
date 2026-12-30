@@ -47,7 +47,7 @@ internal fun notificationSubtitle(snapshot: JSONObject?): String? {
     return null
 }
 
-/** Native service owns networking. No Flutter engine is created here. */
+/** Native service owns networking. */
 class BridgeService : Service() {
     private lateinit var thread: HandlerThread
     private lateinit var worker: Handler

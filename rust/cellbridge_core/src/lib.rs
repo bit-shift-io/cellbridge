@@ -1,5 +1,5 @@
 #[cfg(target_os = "android")]
-mod android_jni;
+pub mod android_jni;
 mod api;
 mod bridge;
 mod config;
