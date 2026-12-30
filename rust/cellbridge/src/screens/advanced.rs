@@ -1,6 +1,7 @@
 use super::{gap, muted, page};
 use crate::app::{App, Screen, blocking};
-use crate::components::{ButtonVariant, button, button_maybe, dialog, notice, password_field, text_field};
+use crate::icons;
+use crate::components::{ButtonVariant, icon_label_button, button, dialog, notice, password_field, text_field};
 use crate::message::{Field, Message};
 use crate::theme;
 use cellbridge_core::settings::*;
@@ -220,14 +221,14 @@ impl App {
             }
         };
         let mut form = column![
-            button("Set up router over Wi-Fi", ButtonVariant::Filled, Message::StartRouterSetup),
-            button("Paste router setup", ButtonVariant::Tonal, Message::PasteOpen),
+            icon_label_button(icons::ROUTER, "Set up router over Wi-Fi", ButtonVariant::Filled, Some(Message::StartRouterSetup)),
+            icon_label_button(icons::CONTENT_PASTE, "Paste router setup", ButtonVariant::Tonal, Some(Message::PasteOpen)),
             password_field("Private key", &a.private_key, a.revealed, Message::ToggleReveal, |t| Message::AdvInput(Field::PrivateKey, t)),
             err(0),
-            button("Generate key pair", ButtonVariant::Outlined, Message::Generate),
+            icon_label_button(icons::VPN_KEY, "Generate key pair", ButtonVariant::Outlined, Some(Message::Generate)),
             text_field("Phone public key", &a.public_key, |_| Message::Tick),
             muted(a.hint.clone()),
-            button_maybe("Copy public key", ButtonVariant::Text, (!a.public_key.is_empty()).then_some(Message::CopyPublicKey)),
+            icon_label_button(icons::CONTENT_COPY, "Copy public key", ButtonVariant::Text, (!a.public_key.is_empty()).then_some(Message::CopyPublicKey)),
             text_field("Address (CIDR, e.g. 10.7.0.2/24)", &a.address, |t| Message::AdvInput(Field::Address, t)),
             err(1),
             text_field("Peer public key", &a.peer_key, |t| Message::AdvInput(Field::PeerKey, t)),
@@ -240,7 +241,7 @@ impl App {
             err(5),
         ].spacing(palette.space.md);
         if self.platform.can_test_connection() {
-            form = form.push(button_maybe(
+            form = form.push(icon_label_button(icons::NETWORK_CHECK,
                 if a.testing { "Testing Wi-Fi connection…" } else { "Test Wi-Fi connection" }, ButtonVariant::Tonal,
                 (!a.testing).then_some(Message::TestConnection)))
                 .push(muted("Tests the WireGuard handshake only. No SIM or mobile data required. Does not save changes."));

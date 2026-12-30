@@ -14,6 +14,12 @@ pub const MONITOR_HEART: char = '\u{f053d}';
 pub const VPN_LOCK: char = '\u{e6c8}';
 pub const LINK: char = '\u{e380}';
 pub const LINK_OFF: char = '\u{e381}';
+pub const CONTENT_PASTE: char = '\u{e192}';
+pub const VPN_KEY: char = '\u{e6c7}';
+pub const CONTENT_COPY: char = '\u{e190}';
+pub const NETWORK_CHECK: char = '\u{e424}';
+pub const RADIO_CHECKED: char = '\u{e503}';
+pub const RADIO_UNCHECKED: char = '\u{e504}';
 
 #[cfg(test)]
 mod tests {

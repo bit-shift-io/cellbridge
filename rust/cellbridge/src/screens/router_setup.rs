@@ -3,7 +3,8 @@
 
 use super::{gap, muted, page};
 use crate::app::{App, Screen, blocking};
-use crate::components::{ButtonVariant, button, button_maybe, dialog, notice, password_field, spinner, styled_text, text_field};
+use crate::icons;
+use crate::components::{ButtonVariant, icon_label_button, button, button_maybe, dialog, notice, password_field, spinner, styled_text, text_field};
 use crate::message::{LoginField, Message, Started};
 use crate::theme::{self, TextRole};
 use cellbridge_core::setup_payload::{self, SETUP_PREFIX};
@@ -331,7 +332,7 @@ impl App {
             body = body.push(muted("Script output")).push(
                 container(styled_text(s.logs.join("\n"), palette.role(TextRole::BodySmall).mono(), palette.on_surface)).padding(palette.space.md).width(Fill)
                     .style(move |_| container::Style { background: Some(palette.surface_container_highest.into()), border: iced::border::rounded(palette.radius.sm), ..Default::default() }))
-                .push(button("Copy output", ButtonVariant::Text, Message::RsCopyLogs));
+                .push(icon_label_button(icons::CONTENT_COPY, "Copy output", ButtonVariant::Text, Some(Message::RsCopyLogs)));
         }
         let choosing = s.stage == "choosePhone";
         let main: Option<Element<'_, Message>> = if s.saved.is_some() { None } else {
@@ -366,10 +367,10 @@ impl App {
                 else { format!("Replace {}{}", o.choice, if o.label.is_empty() { String::new() } else { format!(" ({})", o.label) }) };
             let detail = if o.choice == "new" { if offer.full { String::new() } else { "Keeps the phones already on the router".into() } }
                 else { format!("Priority {} · {}", o.priority.map_or("?".to_string(), |p| p.to_string()), last_seen(o.age_seconds)) };
-            let mark = if s.choice == o.choice { "●" } else { "○" };
+            let mark = if s.choice == o.choice { icons::RADIO_CHECKED } else { icons::RADIO_UNCHECKED };
             let variant = if s.choice == o.choice { ButtonVariant::Tonal } else { ButtonVariant::Outlined };
             list = list.push(column![
-                button_maybe(format!("{mark}  {title}"), variant, o.enabled.then(|| Message::RsChoice(o.choice.clone()))),
+                icon_label_button(mark, title, variant, o.enabled.then(|| Message::RsChoice(o.choice.clone()))),
                 muted(detail),
             ].spacing(palette.space.xxs));
         }
