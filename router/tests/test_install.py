@@ -15,6 +15,7 @@ import unittest
 
 ROUTER = Path(__file__).resolve().parents[1]
 KEY = "A" * 43 + "="
+KEY2 = "B" * 43 + "="
 PHONE_PRIVATE = "dwdtCnMYpX08FsFyUbJmRd9ML4frwJkqsXf7pR25LCo="
 PHONE_PUBLIC = "hSDwCYkwp1R0i33ctD73Wg2/Og0mOBr066SpjqqbTmo="
 
@@ -36,6 +37,8 @@ if cmd == "uci":
         line = sys.stdin.read().strip()
         op, value = line.split(" ", 1)
         args = [value.replace("'", "")]
+    if op == "commit" and args[:1] == ["firewall"] and os.environ.get("FAIL_FIREWALL_COMMIT") == "1":
+        sys.exit(1)
     if op in ("commit", "revert"):
         sys.exit(0)
     path, _, value = args[0].partition("=")
@@ -762,6 +765,81 @@ esac
         self.run_script("cellbridge-setup.sh", "--add-phone", "--port", "51840", "--phone-public-key", KEY)
         self.assertEqual(self.qr_payload()["endpoint"], "192.0.2.1:51840")
         self.assertNotIn("phonePrivateKey", self.qr_payload())
+
+    def test_failed_add_phone_leaves_no_half_made_phone_and_a_retry_succeeds(self):
+        self.setup_router()
+        before = self.config("network")
+        self.env["FAIL_FIREWALL_COMMIT"] = "1"
+        self.run_script("cellbridge-setup.sh", "--add-phone", "--phone-public-key", KEY2, success=False)
+        self.env.pop("FAIL_FIREWALL_COMMIT")
+        network = self.config("network")
+        self.assertEqual(sorted(k for k in network if k.startswith("wg") or k.startswith("@")), sorted(k for k in before if k.startswith("wg") or k.startswith("@")),
+                         "the failed run removed the interface and peer it had started to create")
+        self.assertNotIn("wg1", network)
+        self.assertNotIn("wg1", self.config("firewall").get("cellbridge_vpn", {}).get("network", []))
+        self.run_script("cellbridge-setup.sh", "--add-phone", "--phone-public-key", KEY2)
+        self.assertEqual(self.config("network")["wg1"]["proto"], "wireguard")
+
+    def test_a_phone_that_finished_registering_is_kept_when_a_later_step_fails(self):
+        self.setup_router()
+        (self.root / "wg1-down").touch()  # the new tunnel never comes up, after the phone is registered
+        self.run_script("cellbridge-setup.sh", "--add-phone", "--phone-public-key", KEY2, success=False)
+        (self.root / "wg1-down").unlink()
+        self.assertIn("wg1", self.config("network"), "a registered phone is never rolled back; retry reuses it")
+        self.run_script("cellbridge-setup.sh", "--add-phone", "--phone-public-key", KEY2)
+
+    # --- app-driven phone management (cellbridge-provision.sh) ---
+
+    def leave_stale_slot(self, name="wg1", **extra):
+        network = self.config("network")
+        network[name] = {"_type": "interface", "private_key": "x" * 43 + "=", **extra}
+        (self.root / "etc/config/network").write_text(json.dumps(network))
+
+    def listed(self, *args):
+        out = self.run_script("cellbridge-provision.sh", "list-phones", *args).stdout
+        return json.loads(next(l for l in out.splitlines() if l.startswith("CELLBRIDGE-PHONES:")).removeprefix("CELLBRIDGE-PHONES:"))
+
+    def test_register_stores_the_phone_name_and_the_list_shows_it(self):
+        self.run_script("cellbridge-provision.sh", "register", PHONE_PUBLIC, "5", "-", "Pixel-8")
+        self.assertEqual(self.listed()["phones"][0]["label"], "Pixel-8")
+
+    def test_register_refuses_a_name_the_router_cannot_store(self):
+        self.run_script("cellbridge-provision.sh", "register", PHONE_PUBLIC, "5", "-", "bad name!", success=False)
+
+    def test_an_unfinished_slot_is_listed_as_stale_but_a_foreign_interface_is_not(self):
+        self.run_script("cellbridge-provision.sh", "register", PHONE_PUBLIC, "5")
+        self.leave_stale_slot("wg1")
+        self.add_wireguard_interface("wg2", 51900)  # someone's own tunnel: proto and port set
+        self.assertEqual(self.listed()["stale"], ["wg1"])
+
+    def test_repair_removes_only_an_unfinished_slot_and_a_phone_can_then_be_added(self):
+        self.run_script("cellbridge-provision.sh", "register", PHONE_PUBLIC, "5")
+        self.leave_stale_slot("wg1")
+        self.run_script("cellbridge-provision.sh", "repair", "wg1")
+        self.assertNotIn("wg1", self.config("network"))
+        self.assertIn("wg0", self.config("network"))
+        self.run_script("cellbridge-provision.sh", "register", KEY2, "6")
+        self.assertEqual(self.config("network")["wg1"]["proto"], "wireguard")
+
+    def test_repair_refuses_a_registered_phone_a_foreign_interface_and_a_missing_slot(self):
+        self.run_script("cellbridge-provision.sh", "register", PHONE_PUBLIC, "5")
+        self.add_wireguard_interface("wg2", 51900)
+        before = (self.root / "etc/config/network").read_bytes()
+        for slot in ("wg0", "wg2", "wg5"):
+            self.run_script("cellbridge-provision.sh", "repair", slot, success=False)
+        self.run_script("cellbridge-provision.sh", "repair", "eth0", success=False)
+        self.assertEqual((self.root / "etc/config/network").read_bytes(), before)
+
+    def test_set_phone_changes_priority_and_name_and_refuses_a_taken_priority(self):
+        self.run_script("cellbridge-provision.sh", "register", PHONE_PUBLIC, "5")
+        self.run_script("cellbridge-provision.sh", "register", KEY2, "7")
+        self.run_script("cellbridge-provision.sh", "set-phone", "wg1", "2", "Tablet")
+        phones = {p["interface"]: p for p in self.listed()["phones"]}
+        self.assertEqual((phones["wg1"]["priority"], phones["wg1"]["label"]), (2, "Tablet"))
+        self.assertEqual(phones["wg0"]["priority"], 5)
+        self.run_script("cellbridge-provision.sh", "set-phone", "wg1", "5", success=False)
+        self.run_script("cellbridge-provision.sh", "set-phone", "wg1", "11", success=False)
+        self.run_script("cellbridge-provision.sh", "set-phone", "wg6", "3", success=False)
 
     def test_unmarked_existing_interface_cannot_be_adopted(self):
         self.add_wireguard_interface("wg1", 51900)

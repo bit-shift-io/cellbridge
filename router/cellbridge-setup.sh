@@ -936,12 +936,41 @@ fi
 # Reuse the existing private key so re-running does not invalidate the phone's
 # configuration.  The private key is never printed, logged or passed on a
 # command line.
+# An added phone's interface and peer are written before the phone is
+# registered in the inventory. If the run ends before that (a failed step, or
+# the SSH session dropping when the router restarts its network), take back
+# what this run created so no half-made wgN is left to block the next attempt.
+# A phone that reached the inventory is kept: a retry reuses it.
+NEW_IF=
+PHONE_REGISTERED=0
+rollback_new_phone() {
+	_rc=$?
+	trap - 0 HUP INT TERM
+	if [ -n "$NEW_IF" ] && [ "$PHONE_REGISTERED" != 1 ]; then
+		warn "setup did not finish: removing the unfinished $NEW_IF this run created"
+		while uci -q delete "network.@wireguard_${NEW_IF}[0]"; do :; done
+		uci -q delete "network.$NEW_IF"
+		_zone=$(find_zone_by_name vpn) || _zone=
+		[ -z "$_zone" ] || uci -q del_list "firewall.$_zone.network=$NEW_IF"
+		uci -q commit network
+		uci -q commit firewall
+	fi
+	exit "$_rc"
+}
+
 ensure_private_key() {
 	# The private key is stored as an option on network.wg0, so the section
 	# must exist first.  Create the shell of it here; configure_network fills
 	# in the rest.  (On a fresh router, setting an option on a missing
 	# section is an error in real uci.)
 	if [ -z "$(uci -q get "network.$WG_IF")" ]; then
+		if [ "$ADD_PHONE" = 1 ]; then
+			NEW_IF=$WG_IF
+			trap rollback_new_phone 0
+			trap 'exit 129' HUP
+			trap 'exit 130' INT
+			trap 'exit 143' TERM
+		fi
 		uci set "network.$WG_IF=interface" ||
 			die "uci: cannot create $WG_IF"
 	fi
@@ -1185,6 +1214,7 @@ configure_network
 configure_firewall
 if [ "$DNS_EXPLICIT" = 1 ] || { [ "$ADD_PHONE" = 0 ] && [ "$WG_IF" = wg0 ]; }; then configure_dns; fi
 write_phones
+PHONE_REGISTERED=1
 install_failover_monitor
 
 # ---------------------------------------------------------------------------

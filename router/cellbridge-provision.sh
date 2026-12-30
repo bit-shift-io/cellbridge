@@ -24,11 +24,20 @@
 #       (null when it never connected) and whether it is the phone with the
 #       given public key. No key material is included.
 #
-#   sh cellbridge-provision.sh register PHONE_PUBLIC_KEY PRIORITY [REPLACE_IF]
+#   sh cellbridge-provision.sh register PHONE_PUBLIC_KEY PRIORITY [REPLACE_IF|-] [NAME]
+#       NAME labels the phone (letters, digits, dot, dash, underscore).
 #       Serialize registration, verify internet, then configure or reuse the
 #       phone whose public key matches. Prints diagnostics on stderr and one
 #       CELLBRIDGE1: setup payload on stdout. PRIORITY is 1-10, 1 highest.
 #       REPLACE_IF (wg0-wg7) puts a new phone in that existing phone's slot.
+#
+#   sh cellbridge-provision.sh repair wgN
+#       Removes a slot an interrupted setup left half-made: in UCI, not in the
+#       phone inventory, no peer, and not someone else's tunnel. Refuses
+#       anything else, so it can never remove a registered phone.
+#
+#   sh cellbridge-provision.sh set-phone wgN PRIORITY [NAME]
+#       Changes a registered phone's priority (1-10, unused) and name only.
 set -u
 
 SCRIPT_DIR=$(CDPATH= cd "$(dirname "$0")" && pwd) || exit 1
@@ -109,8 +118,26 @@ acquire_lock() {
 		die "another CellBridge setup is running; if not, remove $LOCK_DIR and retry"
 	fi
 	trap 'rmdir "$LOCK_DIR" 2>/dev/null || true' 0
+	trap 'exit 129' HUP
 	trap 'exit 130' INT
 	trap 'exit 143' TERM
+}
+
+# Slots left by an interrupted add: present in UCI, absent from the phone
+# inventory, no peer, and not someone else's tunnel (a foreign interface has a
+# protocol and no CellBridge mark).
+stale_slots() {
+	_inventory=$(sh "$SETUP" --list-phones) || return 1
+	_i=0
+	while [ "$_i" -lt 8 ]; do
+		_n=wg$_i
+		_i=$((_i + 1))
+		printf '%s\n' "$_inventory" | awk -v n="$_n" '$1==n {f=1} END {exit !f}' && continue
+		[ -n "$(uci -q get "network.$_n")" ] || continue
+		[ -z "$(uci -q get "network.@wireguard_${_n}[0]")" ] || continue
+		[ -z "$(uci -q get "network.$_n.proto")" ] || [ "$(uci -q get "network.$_n.cellbridge_managed")" = 1 ] || continue
+		printf '%s\n' "$_n"
+	done
 }
 
 list_phones() {
@@ -141,13 +168,19 @@ list_phones() {
 	done <<EOF
 $inventory
 EOF
-	printf 'CELLBRIDGE-PHONES:{"phones":[%s]}\n' "$json"
+	stale=
+	for name in $(stale_slots); do stale="$stale${stale:+,}\"$name\""; done
+	printf 'CELLBRIDGE-PHONES:{"phones":[%s],"stale":[%s]}\n' "$json" "$stale"
 }
 
 register() {
 	key=${1:-}
 	priority=${2:-}
 	replace=${3:-}
+	[ "$replace" != - ] || replace=
+	name=${4:-}
+	case "$name" in *[!A-Za-z0-9_.-]*) die "invalid phone name" ;; esac
+	[ "${#name}" -le 64 ] || die "the phone name is too long"
 	[ -n "$key" ] || die "register needs a phone public key"
 	[ -n "$priority" ] || die "register needs a priority between 1 and 10"
 	case "$priority" in *[!0-9]*) die "priority must be a number between 1 and 10" ;; esac
@@ -160,11 +193,40 @@ register() {
 	# Not exec: the EXIT trap must outlive the setup call to release the lock.
 	if [ -n "$replace" ]; then
 		sh "$SETUP" --register --app-output --replace "$replace" \
-			--phone-public-key "$key" --priority "$priority"
+			--phone-public-key "$key" --priority "$priority" ${name:+--label "$name"}
 	else
 		sh "$SETUP" --register --app-output \
-			--phone-public-key "$key" --priority "$priority"
+			--phone-public-key "$key" --priority "$priority" ${name:+--label "$name"}
 	fi
+}
+
+repair() {
+	slot=${1:-}
+	case "$slot" in wg[0-7]) : ;; *) die "repair needs a slot, wg0 through wg7" ;; esac
+	acquire_lock
+	[ -f "$SETUP" ] || die "cellbridge-setup.sh must be beside this script"
+	stale_slots | grep -qx "$slot" || die "$slot is not an unfinished setup; nothing was changed"
+	for sec in $(uci -q show firewall | awk -F'[.=]' '/=zone$/ {print $2}'); do
+		[ "$(uci -q get "firewall.$sec.name")" = vpn ] && uci -q del_list "firewall.$sec.network=$slot"
+	done
+	uci -q delete "network.$slot" || die "could not remove $slot"
+	uci commit network && uci commit firewall || die "could not save the router configuration"
+	log "Removed the unfinished $slot"
+}
+
+set_phone() {
+	slot=${1:-}
+	priority=${2:-}
+	name=${3:-}
+	case "$slot" in wg[0-7]) : ;; *) die "set-phone needs a slot, wg0 through wg7" ;; esac
+	case "$priority" in ''|*[!0-9]*) die "priority must be a number between 1 and 10" ;; esac
+	[ "$priority" -ge 1 ] && [ "$priority" -le 10 ] || die "priority must be between 1 and 10"
+	case "$name" in *[!A-Za-z0-9_.-]*) die "invalid phone name" ;; esac
+	[ "${#name}" -le 64 ] || die "the phone name is too long"
+	acquire_lock
+	[ -f "$SETUP" ] || die "cellbridge-setup.sh must be beside this script"
+	# The script itself refuses an unknown slot and a priority another phone holds.
+	sh "$SETUP" --phone "$slot" --priority "$priority" ${name:+--label "$name"} >&2
 }
 
 # `revert` is intentionally not offered here; recovery stays a deliberate,
@@ -174,9 +236,11 @@ case "${1:-}" in
 	feeds) feeds ;;
 	list-phones) shift; list_phones "$@" ;;
 	register) shift; register "$@" ;;
+	repair) shift; repair "$@" ;;
+	set-phone) shift; set_phone "$@" ;;
 	-h|--help|"")
-		printf 'Usage: %s [check-internet|feeds|list-phones [KEY]|register KEY PRIORITY [REPLACE_IF]]\n' "$0" >&2
+		printf 'Usage: %s [check-internet|feeds|list-phones [KEY]|register KEY PRIORITY [REPLACE_IF|-] [NAME]|repair wgN|set-phone wgN PRIORITY [NAME]]\n' "$0" >&2
 		[ "${1:-}" = "-h" ] || [ "${1:-}" = "--help" ] || exit 1
 		;;
-	*) printf 'Usage: %s [check-internet|feeds|list-phones [KEY]|register KEY PRIORITY [REPLACE_IF]]\n' "$0" >&2; exit 1 ;;
+	*) printf 'Usage: %s [check-internet|feeds|list-phones [KEY]|register KEY PRIORITY [REPLACE_IF|-] [NAME]|repair wgN|set-phone wgN PRIORITY [NAME]]\n' "$0" >&2; exit 1 ;;
 esac
