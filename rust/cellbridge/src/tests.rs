@@ -548,3 +548,29 @@ fn after_a_dropped_connection_the_cleared_password_is_not_flagged_as_a_mistake()
     assert!(!a.setup.show_errors, "the form should not scold an empty field the app cleared itself");
     assert!(a.setup.error.as_deref().unwrap().starts_with("SSH connection ended"));
 }
+
+#[test]
+fn going_back_cancels_a_pending_permission_wait() {
+    let fake = Fake::with_config();
+    *fake.permission.lock().unwrap() = Some("missing".into());
+    let (mut a, fake) = app(fake);
+    run(&mut a, Message::OpenSettings);
+    run(&mut a, Message::StartRouterSetup);
+    assert!(a.permission_wait.is_some());
+    run(&mut a, Message::Back);
+    *fake.permission.lock().unwrap() = Some("ready".into());
+    run(&mut a, Message::Tick);
+    assert_eq!(a.screen(), Screen::Home, "no setup screen opens after the person left");
+}
+
+#[test]
+fn settings_shows_the_current_router_summary_after_returning_to_it() {
+    let (mut a, fake) = app(Fake::with_config());
+    run(&mut a, Message::OpenSettings);
+    let before = a.settings_summary.clone();
+    run(&mut a, Message::OpenHomeWifi);
+    *fake.home_wifi.lock().unwrap() = "newnet".into();
+    run(&mut a, Message::Back);
+    assert_ne!(a.settings_summary, before);
+    assert!(a.settings_summary.contains("newnet"));
+}

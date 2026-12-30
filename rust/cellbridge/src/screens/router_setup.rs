@@ -161,14 +161,16 @@ impl App {
         self.setup.clear_login();
         let saved = self.setup.saved.take();
         self.screens.retain(|s| *s != Screen::RouterSetup);
+        self.permission_wait = None;
         match saved {
             Some(config) => {
                 // Started from Advanced: its form shows the new settings.
                 if self.screen() == Screen::Advanced { self.advanced = crate::screens::advanced::Advanced::from_config(Some(&config)); }
                 self.config = Some(config);
+                self.refresh_settings_summary();
                 self.say("Router set up")
             }
-            None => Task::none(),
+            None => { self.refresh_settings_summary(); Task::none() }
         }
     }
 

@@ -98,7 +98,7 @@ const UDP_MAX_FLOWS: usize = 512;
 /// Capacity of the reply channel between per-flow readers and the loop.
 const UDP_REPLY_QUEUE: usize = 1024;
 
-/// Process-wide state the FRB getters read without touching the async runtime.
+/// Process-wide state the status getters read without touching the async runtime.
 struct Shared {
     status: Mutex<BridgeStatus>,
     counters: Arc<StatsCounters>,
@@ -159,7 +159,7 @@ fn shared() -> &'static Arc<Shared> {
 
 /// Whether a bridge task currently owns the data path.
 ///
-/// Exposed to this module's tests; the FRB surface reports lifecycle through
+/// Exposed to this module's tests; the app surface reports lifecycle through
 /// [`status`] instead.
 pub(crate) fn is_running() -> bool {
     lock(&RUNNING).is_some()
@@ -754,7 +754,7 @@ impl BridgeLoop {
         true
     }
 
-    /// Publish the current status and live flow count for the FRB getters.
+    /// Publish the current status and live flow count for the status getters.
     fn publish(&self) {
         self.shared
             .active_flows

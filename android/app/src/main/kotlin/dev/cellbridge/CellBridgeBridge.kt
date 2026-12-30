@@ -170,7 +170,7 @@ object CellBridgeBridge {
                 bindCellular(cm)
                 try { core.routerSetup(request, fd) } catch (e: Throwable) { releaseCellular(cm); throw e }
             }
-        } catch (e: Exception) {
+        } catch (e: Throwable) {
             synchronized(setupLock) { if (generation == token) lease.close() }
             throw IllegalStateException("SSH connection failed. Check Wi-Fi, router address and port, then retry.")
         } finally {

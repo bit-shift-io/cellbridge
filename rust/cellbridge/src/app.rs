@@ -80,7 +80,7 @@ impl App {
         Task::perform(async move { tokio::time::sleep(Duration::from_secs(5)).await; generation }, Message::ToastExpired)
     }
 
-    pub fn push(&mut self, screen: Screen) { self.screens.push(screen); }
+    pub fn push(&mut self, screen: Screen) { self.permission_wait = None; self.screens.push(screen); }
 
     pub fn update(&mut self, message: Message) -> Task<Message> {
         match message {
@@ -118,6 +118,11 @@ impl App {
         }
     }
 
+    /// The Settings list shows the saved router and home networks: recompute when it is shown again.
+    pub fn refresh_settings_summary(&mut self) {
+        if self.screen() == Screen::Settings { self.settings_summary = self.router_summary(); }
+    }
+
     fn router_summary(&self) -> String {
         let Some(config) = &self.config else { return "Not set up".into() };
         let host = config.endpoint.rsplit_once(':').map_or(config.endpoint.as_str(), |(h, _)| h);
@@ -146,13 +151,15 @@ impl App {
     }
 
     fn back(&mut self) -> Task<Message> {
+        // Leaving cancels a pending wait for the Wi-Fi permission.
+        self.permission_wait = None;
         match self.screen() {
             Screen::Home => { iced_android::move_to_background(); Task::none() }
             Screen::RouterSetup => self.leave_setup(),
             Screen::Advanced if self.advanced.paste.is_some() || self.advanced.confirm_overwrite.is_some() => {
                 self.advanced.paste = None; self.advanced.confirm_overwrite = None; Task::none()
             }
-            _ => { self.screens.pop(); Task::none() }
+            _ => { self.screens.pop(); self.refresh_settings_summary(); Task::none() }
         }
     }
 
