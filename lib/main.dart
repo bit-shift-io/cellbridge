@@ -5,6 +5,9 @@ import 'package:flutter/services.dart';
 import 'src/bridge.dart' as bridge;
 import 'src/config_screen.dart';
 import 'src/dashboard.dart';
+import 'src/get_started.dart';
+import 'src/home_wifi_screen.dart';
+import 'src/settings_screen.dart';
 import 'src/settings_store.dart';
 import 'src/android_bridge.dart';
 import 'src/linux_bridge.dart';
@@ -44,7 +47,7 @@ Future<void> main() async {
 }
 
 class CellBridgeApp extends StatefulWidget {
-  const CellBridgeApp({super.key, this.store, this.initialConfig});
+  const CellBridgeApp({super.key, this.store, this.initialConfig, this.ensureAccess, this.routerSetup});
 
   /// The settings store behind the config screen. `null` in tests that only
   /// exercise the dashboard.
@@ -53,75 +56,129 @@ class CellBridgeApp extends StatefulWidget {
   /// The configuration loaded at startup, if any.
   final bridge.BridgeConfig? initialConfig;
 
+  /// Whether setup may start (Wi-Fi permission). Defaults to the platform's own
+  /// check; tests replace it.
+  final Future<bool> Function()? ensureAccess;
+
+  /// Runs router setup and returns the saved config, or null when cancelled.
+  /// Defaults to the real setup screen; tests replace it.
+  final Future<bridge.BridgeConfig?> Function(BuildContext context, String? privateKey)? routerSetup;
+
   @override
   State<CellBridgeApp> createState() => _CellBridgeAppState();
 }
 
 class _CellBridgeAppState extends State<CellBridgeApp> {
-  /// Pushes routes through the [MaterialApp]'s Navigator.
-  ///
-  /// This state builds the `MaterialApp`, so its own `context` sits *above*
-  /// the Navigator: `Navigator.of(context)` here throws "does not include a
-  /// Navigator". The key gives the app-level state a handle on the Navigator
-  /// it created without relying on that context.
+  /// Pushes routes through the [MaterialApp]'s Navigator. This state builds the
+  /// `MaterialApp`, so its own `context` sits above the Navigator; the key gives
+  /// it a handle on the Navigator it created.
   final _navigatorKey = GlobalKey<NavigatorState>();
 
   bridge.BridgeConfig? _config;
-
-  /// Guards the one-shot first-launch auto-open so a rebuild can never stack a
-  /// second config screen.
-  bool _autoOpened = false;
 
   @override
   void initState() {
     super.initState();
     _config = widget.initialConfig;
-    // On first launch with nothing saved, open the config screen so the
-    // dashboard's "no configuration" path guides the user instead of
-    // dead-ending.
-    if (widget.store != null && _config == null) {
-      WidgetsBinding.instance.addPostFrameCallback((_) => _autoOpenConfig());
-    }
   }
 
-  /// Opens the config screen on first launch, but never twice and never on top
-  /// of a route the user already opened.
-  Future<void> _autoOpenConfig() async {
-    if (_autoOpened) {
+  AndroidBridgeApi? get _android =>
+      bridge.bridgeApi is AndroidBridgeApi ? bridge.bridgeApi as AndroidBridgeApi : null;
+
+  bool get _hasRouterWifiFlow =>
+      defaultTargetPlatform == TargetPlatform.android || defaultTargetPlatform == TargetPlatform.linux;
+
+  void _say(String text, {SnackBarAction? action}) {
+    final context = _navigatorKey.currentContext;
+    if (context == null) return;
+    ScaffoldMessenger.maybeOf(context)
+      ?..hideCurrentSnackBar()
+      ..showSnackBar(SnackBar(content: Text(text), action: action));
+  }
+
+  Future<bool> _ensureAccess() {
+    final custom = widget.ensureAccess;
+    if (custom != null) return custom();
+    final android = _android;
+    if (android == null) return Future.value(true);
+    return ensureWifiAccess(status: android.wifiPermissionStatus, request: android.requestWifiPermissions);
+  }
+
+  Future<bridge.BridgeConfig?> _runRouterSetup(BuildContext context, String? privateKey) {
+    final custom = widget.routerSetup;
+    if (custom != null) return custom(context, privateKey);
+    final store = widget.store!;
+    return Navigator.of(context).push<bridge.BridgeConfig>(MaterialPageRoute(builder: (_) => RouterSetupScreen(
+      store: store,
+      existingPrivateKey: privateKey,
+      api: defaultTargetPlatform == TargetPlatform.linux ? LinuxRouterSetupApi() : const AndroidRouterSetupApi(),
+      bridgeRunning: () => bridge.bridgeApi.status().state != bridge.BridgeState.idle,
+    )));
+  }
+
+  /// The front door: ask for the Wi-Fi permission, run setup, apply the result.
+  Future<void> _setUpRouter() async {
+    final context = _navigatorKey.currentContext;
+    if (context == null || widget.store == null) return;
+    if (bridge.bridgeApi.status().state != bridge.BridgeState.idle) {
+      _say('Disconnect the bridge before router setup.');
       return;
     }
-    _autoOpened = true;
+    if (!await _ensureAccess()) {
+      final android = _android;
+      _say('Setup needs the location permission to see your Wi-Fi name.',
+          action: android == null ? null : SnackBarAction(label: 'Open app settings', onPressed: android.openAppSettings));
+      return;
+    }
+    if (!context.mounted) return;
+    final config = await _runRouterSetup(context, _config?.privateKey);
+    if (!mounted || config == null) return;
+    setState(() => _config = config);
+    _say('Router set up');
+  }
+
+  Future<String> _routerSummary() async {
+    final config = _config;
+    if (config == null) return 'Not set up';
+    final host = config.endpoint.split(':').first;
+    var names = '';
+    try { names = await widget.store!.loadHomeWifiPatterns(); } catch (_) {}
+    return names.isEmpty ? 'Set up · $host' : 'Set up · $host · home: $names';
+  }
+
+  Future<void> _openSettings() async {
+    final store = widget.store;
     final navigator = _navigatorKey.currentState;
-    // `canPop` is true once anything has been pushed on top of the dashboard,
-    // so a user who navigated during startup is not fought.
-    if (navigator == null || navigator.canPop()) {
-      return;
-    }
-    await _openConfig();
+    if (store == null || navigator == null) return;
+    final summary = await _routerSummary();
+    if (!mounted) return;
+    final android = _android;
+    await navigator.push<void>(MaterialPageRoute(builder: (_) => SettingsScreen(
+      routerSummary: summary,
+      onRouter: _setUpRouter,
+      onHomeWifi: () => navigator.push<void>(MaterialPageRoute(builder: (_) => HomeWifiScreen(
+        store: store,
+        requestPermissions: android?.requestWifiPermissions,
+        permissionStatus: android?.wifiPermissionStatus,
+        openAppSettings: android?.openAppSettings,
+      ))),
+      onAdvanced: _openConfig,
+      onDiagnostics: android == null
+          ? null
+          : () => navigator.push<void>(MaterialPageRoute(builder: (_) => DiagnosticsScreen(api: android))),
+    )));
   }
 
   Future<void> _openConfig() async {
     final store = widget.store;
     final navigator = _navigatorKey.currentState;
-    if (store == null || navigator == null) {
-      return;
-    }
+    if (store == null || navigator == null) return;
     await navigator.push<void>(
       MaterialPageRoute(
         builder: (_) => ConfigScreen(
           store: store,
           initialConfig: _config,
-          setupRouter: defaultTargetPlatform == TargetPlatform.android ||
-                  defaultTargetPlatform == TargetPlatform.linux
-              ? (context, privateKey) => Navigator.of(context).push<bridge.BridgeConfig>(
-                  MaterialPageRoute(builder: (_) => RouterSetupScreen(
-                    store: store, existingPrivateKey: privateKey,
-                    api: defaultTargetPlatform == TargetPlatform.linux
-                        ? LinuxRouterSetupApi()
-                        : const AndroidRouterSetupApi(),
-                    bridgeRunning: () => bridge.bridgeApi.status().state != bridge.BridgeState.idle,
-                  )))
-              : null,
+          setupRouter: _hasRouterWifiFlow ? _runRouterSetup : null,
           testConnection: defaultTargetPlatform == TargetPlatform.android
               ? (config) =>
                     const MethodChannel('dev.cellbridge/bridge')
@@ -154,6 +211,9 @@ class _CellBridgeAppState extends State<CellBridgeApp> {
     );
   }
 
+  /// Another way in for people who already have a router QR or setup text.
+  Future<void> _secondary() => _openConfig();
+
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
@@ -167,21 +227,25 @@ class _CellBridgeAppState extends State<CellBridgeApp> {
       themeMode: ThemeMode.dark,
       home: Dashboard(
         config: () => _config,
-        actions: [
-          if (bridge.bridgeApi case final AndroidBridgeApi api)
-            IconButton(
-              tooltip: 'Diagnostics',
-              icon: const Icon(Icons.monitor_heart_outlined),
-              onPressed: () => _navigatorKey.currentState?.push<void>(
-                MaterialPageRoute(builder: (_) => DiagnosticsScreen(api: api)),
+        notConfigured: widget.store == null
+            ? null
+            : GetStarted(
+                onSetupRouter: _setUpRouter,
+                secondaryLabel: 'Other ways to set up',
+                onSecondary: () => _secondary(),
               ),
-            ),
+        onAction: _android == null
+            ? null
+            : (action) async {
+                if (action == 'openWifiSettings') await _android!.openWifiSettings();
+              },
+        actions: [
           if (widget.store != null)
             IconButton(
               key: const Key('open-config'),
-              tooltip: 'Configuration',
+              tooltip: 'Settings',
               icon: const Icon(Icons.settings_outlined),
-              onPressed: _openConfig,
+              onPressed: _openSettings,
             ),
         ],
       ),

@@ -70,7 +70,7 @@ void main() {
     expect(find.byKey(const Key('status-text')), findsOneWidget);
   });
 
-  testWidgets('first launch with no saved config opens the config screen', (
+  testWidgets('first launch with nothing saved offers router setup, not the config screen', (
     tester,
   ) async {
     _useIdleBridgeApi();
@@ -79,7 +79,67 @@ void main() {
     await tester.pumpWidget(CellBridgeApp(store: store));
     await tester.pumpAndSettle();
 
-    expect(find.text('Configuration'), findsOneWidget);
+    expect(find.byKey(const Key('get-started-setup')), findsOneWidget);
+    expect(find.byKey(const Key('connect-toggle')), findsNothing);
+    expect(find.byKey(const Key('config-private-key')), findsNothing);
+  });
+
+  testWidgets('a finished setup shows the connect card and says so', (tester) async {
+    _useIdleBridgeApi();
+    final store = SettingsStore(backend: _MemoryBackend());
+    await tester.pumpWidget(CellBridgeApp(
+      store: store,
+      ensureAccess: () async => true,
+      routerSetup: (context, key) async => _savedConfig,
+    ));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('get-started-setup')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('connect-toggle')), findsOneWidget);
+    expect(find.text('Router set up'), findsOneWidget);
+  });
+
+  testWidgets('a cancelled setup leaves the get-started view', (tester) async {
+    _useIdleBridgeApi();
+    await tester.pumpWidget(CellBridgeApp(
+      store: SettingsStore(backend: _MemoryBackend()),
+      ensureAccess: () async => true,
+      routerSetup: (context, key) async => null,
+    ));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('get-started-setup')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('get-started-setup')), findsOneWidget);
+    expect(find.text('Router set up'), findsNothing);
+  });
+
+  testWidgets('denied permission stops before router setup opens', (tester) async {
+    _useIdleBridgeApi();
+    var opened = 0;
+    await tester.pumpWidget(CellBridgeApp(
+      store: SettingsStore(backend: _MemoryBackend()),
+      ensureAccess: () async => false,
+      routerSetup: (context, key) async { opened++; return _savedConfig; },
+    ));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('get-started-setup')));
+    await tester.pumpAndSettle();
+    expect(opened, 0);
+    expect(find.textContaining('location'), findsOneWidget);
+  });
+
+  testWidgets('settings is a short list and Advanced opens the configuration', (tester) async {
+    _useIdleBridgeApi();
+    final backend = _MemoryBackend()..record = encodeBridgeConfig(_savedConfig);
+    await tester.pumpWidget(CellBridgeApp(store: SettingsStore(backend: backend), initialConfig: _savedConfig));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('open-config')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('settings-router')), findsOneWidget);
+    expect(find.byKey(const Key('settings-home-wifi')), findsOneWidget);
+    expect(find.byKey(const Key('settings-diagnostics')), findsNothing, reason: 'Diagnostics is Android-only');
+    await tester.tap(find.byKey(const Key('settings-advanced')));
+    await tester.pumpAndSettle();
     expect(find.byKey(const Key('config-private-key')), findsOneWidget);
   });
 
@@ -97,22 +157,5 @@ void main() {
 
     expect(find.byKey(const Key('config-private-key')), findsNothing);
     expect(find.byKey(const Key('connect-toggle')), findsOneWidget);
-  });
-
-  testWidgets('the config screen is pushed at most once across rebuilds', (
-    tester,
-  ) async {
-    _useIdleBridgeApi();
-    final store = SettingsStore(backend: _MemoryBackend());
-
-    await tester.pumpWidget(CellBridgeApp(store: store));
-    await tester.pumpAndSettle();
-
-    // Rebuild the root with the same store; the auto-open must not stack a
-    // second copy of the config screen on top of the first.
-    await tester.pumpWidget(CellBridgeApp(store: store));
-    await tester.pumpAndSettle();
-
-    expect(find.byKey(const Key('config-private-key')), findsOneWidget);
   });
 }
