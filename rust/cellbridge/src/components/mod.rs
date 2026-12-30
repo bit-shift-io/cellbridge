@@ -8,7 +8,7 @@ mod fields;
 mod forms;
 mod spinner;
 
-pub use buttons::{ButtonVariant, button, button_maybe};
+pub use buttons::{ButtonVariant, button, button_maybe, icon_button, icon_label_button};
 pub use chrome::{app_bar, toast};
 pub use dialog::dialog;
 pub use fields::{password_field, text_field};

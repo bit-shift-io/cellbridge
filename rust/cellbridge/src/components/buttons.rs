@@ -41,6 +41,28 @@ pub fn button<'a, M: Clone + 'a>(label: impl Into<String>, variant: ButtonVarian
 
 /// A button that renders disabled when `on_press` is `None`.
 pub fn button_maybe<'a, M: Clone + 'a>(label: impl Into<String>, variant: ButtonVariant, on_press: Option<M>) -> Element<'a, M> {
+    build(None, label.into(), variant, on_press)
+}
+
+/// A button with a glyph before its label.
+pub fn icon_label_button<'a, M: Clone + 'a>(glyph: char, label: impl Into<String>, variant: ButtonVariant, on_press: Option<M>) -> Element<'a, M> {
+    build(Some(glyph), label.into(), variant, on_press)
+}
+
+/// A round button holding only a glyph, for an app bar action.
+pub fn icon_button<'a, M: Clone + 'a>(glyph: char, on_press: M) -> Element<'a, M> {
+    let palette = theme::active();
+    widget_button(super::icon(glyph, palette.metrics.icon_size, palette.on_surface)).padding(palette.space.sm)
+        .style(move |_, status| widget_button::Style {
+            background: matches!(status, widget_button::Status::Hovered | widget_button::Status::Pressed)
+                .then(|| Color { a: palette.states.hover, ..palette.on_surface }.into()),
+            border: Border { radius: 999.0.into(), ..Border::default() },
+            ..Default::default()
+        })
+        .on_press(on_press).into()
+}
+
+fn build<'a, M: Clone + 'a>(glyph: Option<char>, label: String, variant: ButtonVariant, on_press: Option<M>) -> Element<'a, M> {
     let palette = theme::active();
     let color = match variant {
         ButtonVariant::Filled => palette.on_primary,
@@ -48,12 +70,15 @@ pub fn button_maybe<'a, M: Clone + 'a>(label: impl Into<String>, variant: Button
         ButtonVariant::Danger => palette.on_error,
         _ => palette.primary,
     };
-    widget_button(
-        container(styled_text(label, palette.role(TextRole::LabelLarge), color)).padding([0.0, palette.space.lg]).center_y(Fill),
-    )
-    .height(palette.metrics.action_height)
-    .padding(0)
-    .style(style(palette, variant))
-    .on_press_maybe(on_press)
-    .into()
+    let text = styled_text(label, palette.role(TextRole::LabelLarge), color);
+    let content: Element<'a, M> = match glyph {
+        Some(g) => iced::widget::row![super::icon(g, palette.metrics.icon_size * 0.8, color), text].spacing(palette.space.sm).align_y(iced::Alignment::Center).into(),
+        None => text,
+    };
+    widget_button(container(content).padding([0.0, palette.space.lg]).center_y(Fill))
+        .height(palette.metrics.action_height)
+        .padding(0)
+        .style(style(palette, variant))
+        .on_press_maybe(on_press)
+        .into()
 }

@@ -1,6 +1,7 @@
 use super::{gap, page_with};
 use crate::app::App;
-use crate::components::{ButtonVariant, button, button_maybe, styled_text};
+use crate::components::{ButtonVariant, button, icon, icon_button, icon_label_button, styled_text};
+use crate::icons;
 use crate::message::Message;
 use crate::theme::{self, TextRole};
 use cellbridge_core::format::{format_bytes, format_mbps};
@@ -23,19 +24,21 @@ impl App {
     pub fn view_home(&self) -> Element<'_, Message> {
         let palette = theme::active();
         let body = if self.show_get_started() { self.get_started() } else { self.home_card() };
-        let settings = button("Settings", ButtonVariant::Text, Message::OpenSettings);
+        let settings = icon_button(icons::SETTINGS, Message::OpenSettings);
         let _ = palette;
         page_with(self, "CellBridge", false, vec![settings], body, None)
     }
 
     fn get_started(&self) -> Element<'_, Message> {
         let palette = theme::active();
+        let centered = |e: Element<'static, Message>| container(e).center_x(Fill);
         column![
-            styled_text("Set up your router", palette.role(TextRole::HeadlineSmall), palette.on_surface),
-            super::muted("Join the router’s Wi-Fi, then let this phone set it up. It takes about a minute."),
+            centered(icon(icons::ROUTER, 64.0, palette.primary)),
+            centered(styled_text("Set up your router", palette.role(TextRole::HeadlineSmall), palette.on_surface)),
+            centered(super::muted("Join the router’s Wi-Fi, then let this phone set it up. It takes about a minute.")),
             gap(palette.space.sm),
-            button("Set up router", ButtonVariant::Filled, Message::StartRouterSetup),
-            button("Other ways to set up", ButtonVariant::Outlined, Message::OpenAdvanced),
+            centered(icon_label_button(icons::ROUTER, "Set up router", ButtonVariant::Filled, Some(Message::StartRouterSetup))),
+            centered(button("Other ways to set up", ButtonVariant::Outlined, Message::OpenAdvanced)),
         ].spacing(palette.space.md).padding([palette.space.xxl, 0.0]).into()
     }
 
@@ -51,7 +54,9 @@ impl App {
     fn home_card(&self) -> Element<'_, Message> {
         let palette = theme::active();
         let mut card = column![].spacing(palette.space.xs);
-        card = card.push(styled_text(state_label(self.status.state), palette.role(TextRole::TitleLarge), palette.on_surface));
+        let lock = icon(icons::VPN_LOCK, palette.metrics.icon_size, if self.is_on() { palette.primary } else { palette.on_surface_variant });
+        card = card.push(row![lock, styled_text(state_label(self.status.state), palette.role(TextRole::TitleLarge), palette.on_surface)]
+            .spacing(palette.space.md).align_y(iced::Alignment::Center));
         if let Some(raw) = self.error_text() { card = card.push(self.error_block(raw)); }
         let s = &self.stats;
         card = card
@@ -60,8 +65,8 @@ impl App {
             .push(self.stat("Down", format!("{} Mbps", format_mbps(s.rx_bytes_per_sec))))
             .push(self.stat("Up", format!("{} Mbps", format_mbps(s.tx_bytes_per_sec))))
             .push(self.stat("Active flows", s.active_flows.to_string()));
-        let (label, message) = if self.is_on() { ("Disconnect", Message::Disconnect) } else { ("Connect", Message::Connect) };
-        card = card.push(gap(palette.space.md)).push(button_maybe(label, ButtonVariant::Filled, self.can_toggle().then_some(message)));
+        let (glyph, label, message) = if self.is_on() { (icons::LINK_OFF, "Disconnect", Message::Disconnect) } else { (icons::LINK, "Connect", Message::Connect) };
+        card = card.push(gap(palette.space.md)).push(icon_label_button(glyph, label, ButtonVariant::Filled, self.can_toggle().then_some(message)));
         container(card).padding(palette.space.lg).width(Fill).style(move |_| container::Style {
             background: Some(palette.surface_container.into()), border: iced::border::rounded(palette.radius.lg), ..Default::default()
         }).into()

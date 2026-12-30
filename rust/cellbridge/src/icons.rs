@@ -6,6 +6,14 @@ pub const ARROW_BACK: char = '\u{e092}';
 pub const VISIBILITY: char = '\u{e6bd}';
 pub const VISIBILITY_OFF: char = '\u{e6be}';
 pub const CHEVRON_RIGHT: char = '\u{e15f}';
+pub const SETTINGS: char = '\u{e57f}';
+pub const ROUTER: char = '\u{e542}';
+pub const WIFI: char = '\u{e6e7}';
+pub const TUNE: char = '\u{e683}';
+pub const MONITOR_HEART: char = '\u{f053d}';
+pub const VPN_LOCK: char = '\u{e6c8}';
+pub const LINK: char = '\u{e380}';
+pub const LINK_OFF: char = '\u{e381}';
 
 #[cfg(test)]
 mod tests {
@@ -13,6 +21,8 @@ mod tests {
 
     #[test]
     fn the_glyphs_are_the_ones_the_shared_font_maps() {
-        assert_eq!([ARROW_BACK, VISIBILITY, VISIBILITY_OFF, CHEVRON_RIGHT], ['\u{e092}', '\u{e6bd}', '\u{e6be}', '\u{e15f}']);
+        assert_eq!([ARROW_BACK, VISIBILITY, VISIBILITY_OFF, CHEVRON_RIGHT, SETTINGS, ROUTER, WIFI, TUNE, MONITOR_HEART, VPN_LOCK, LINK, LINK_OFF],
+            ['\u{e092}', '\u{e6bd}', '\u{e6be}', '\u{e15f}', '\u{e57f}', '\u{e542}', '\u{e6e7}', '\u{e683}', '\u{f053d}', '\u{e6c8}', '\u{e380}', '\u{e381}']);
     }
 }
+
