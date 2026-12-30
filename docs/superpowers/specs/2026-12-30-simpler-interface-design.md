@@ -14,11 +14,13 @@ Most people will use CellBridge by tapping **Set up router over Wi-Fi** once and
 - **Advanced** holds everything technical: the existing `ConfigScreen` fields (unchanged), scan or paste router QR, test connection, and Diagnostics. The Diagnostics icon leaves the app bar.
 - Bridge errors show a plain sentence with a fix, and the technical reason below it. The wording is decided in the Rust core or the platform layer; the Dart screen only renders it.
 
+- The connected home screen is one unified card, top to bottom: the status (for example Connected), then the statistics, then the Connect/Disconnect button under them. The error message, when there is one, sits inside the same card under the status.
+
 ## Non-goals
 
 - No step-by-step wizard covering every setting.
 - No change to router setup behaviour, the WireGuard config format, key handling or saving.
-- No redesign of the connected dashboard (toggle, counters).
+- No new statistics or counters; the existing ones are only regrouped.
 
 ## Anti-goals
 
@@ -41,7 +43,7 @@ Picked 2 by the user on 2026-12-30: it matches "setup router is the main interfa
 
 ## Design
 
-**Home screen.** Not configured: a prominent **Set up router** button and one line of explanation. Configured: the existing connect toggle, status and counters, plus a one-line summary (router/Wi-Fi). App bar has one **Settings** icon (Diagnostics icon removed).
+**Home screen.** Not configured: a prominent **Set up router** button and one line of explanation. Configured: one unified card holding the status, then the counters, then the Connect/Disconnect button below them (today the status, button and counters are separate blocks), plus a one-line summary (router/Wi-Fi) under the card. App bar has one **Settings** icon (Diagnostics icon removed).
 
 **Setup flow.** Tapping **Set up router** first checks the location/Wi-Fi permissions (Android); if missing it explains in one sentence why and requests them, then opens the existing `RouterSetupScreen`. On success the saved configuration is applied to the home screen immediately (the screen already returns the config; the home state is updated and a "Router set up" message shown).
 
