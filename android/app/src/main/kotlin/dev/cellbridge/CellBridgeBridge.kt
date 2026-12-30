@@ -118,7 +118,10 @@ object CellBridgeBridge {
     }
 
     @JvmStatic fun diagnosticsJson(): String = BridgeService.lastSnapshot
-    @JvmStatic fun deviceName(): String = android.os.Build.MODEL
+    /** The name the person gave this device in system settings, else its model. */
+    @JvmStatic fun deviceName(): String =
+        runCatching { android.provider.Settings.Global.getString(context().contentResolver, "device_name") }.getOrNull()
+            ?.takeIf { it.isNotBlank() } ?: android.os.Build.MODEL
 
     // ---- router setup ----------------------------------------------------
 

@@ -7,7 +7,7 @@ pub enum Field { PrivateKey, Address, PeerKey, PresharedKey, Endpoint, Mtu }
 
 /// A field of the router login form.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum LoginField { Host, Port, Username, Password }
+pub enum LoginField { Host, Port, Username, Password, Name }
 
 /// What started the bridge-side keys for a router setup.
 #[derive(Clone)]

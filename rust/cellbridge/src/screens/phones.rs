@@ -151,7 +151,7 @@ impl App {
             Message::PhLogin(field, text) => {
                 let p = &mut self.phones;
                 if p.is_busy() || p.loaded { return Task::none(); }
-                match field { LoginField::Host => p.host = text, LoginField::Port => p.port = text, LoginField::Username => p.username = text, LoginField::Password => p.password = text }
+                match field { LoginField::Host => p.host = text, LoginField::Port => p.port = text, LoginField::Username => p.username = text, LoginField::Password => p.password = text, LoginField::Name => {} }
                 Task::none()
             }
             Message::PhReveal => { self.phones.revealed = !self.phones.revealed; Task::none() }

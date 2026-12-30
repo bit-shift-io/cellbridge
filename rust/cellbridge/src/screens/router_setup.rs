@@ -36,6 +36,8 @@ pub struct Setup {
     pub password: String,
     pub revealed: bool,
     pub priority: u8,
+    /// The name to show on the router; starts as this device's own name.
+    pub name: String,
     pub stage: String,
     pub error: Option<String>,
     pub logs: Vec<String>,
@@ -58,13 +60,14 @@ impl Setup {
     pub fn is_busy(&self) -> bool { self.starting || BUSY.contains(&self.stage.as_str()) }
     fn clear_login(&mut self) { self.username = "root".into(); self.password.clear(); self.show_errors = false; }
 
-    fn errors(&self) -> [Option<&'static str>; 4] {
+    pub fn errors(&self) -> [Option<&'static str>; 5] {
         let port = self.port.trim().parse::<u32>().ok().filter(|p| (1..=65535).contains(p));
         [
             (self.host.trim().is_empty() || self.host.contains(char::is_whitespace)).then_some("Enter the router address"),
             port.is_none().then_some("Enter a port from 1 to 65535"),
             self.username.trim().is_empty().then_some("Enter the SSH username"),
             self.password.is_empty().then_some("Enter the SSH password"),
+            (!self.name.trim().is_empty() && !cellbridge_core::provisioning::valid_name(self.name.trim())).then_some("A name can use letters, digits, dot, dash and underscore"),
         ]
     }
 
@@ -78,6 +81,8 @@ impl Setup {
 
 /// What starting a setup needs.
 pub struct BeginInput {
+    /// What this phone is called on the router; already a name the router accepts.
+    pub name: Option<String>,
     pub host: String,
     pub port: u16,
     pub username: String,
@@ -101,7 +106,7 @@ pub fn begin(platform: &dyn crate::platform::Platform, input: BeginInput) -> Res
     let request = serde_json::json!({
         "username": input.username, "password": input.password, "priority": input.priority,
         "phonePublicKey": public_key, "expectedFingerprint": pin, "phoneChoice": input.choice,
-        "phoneName": platform.device_name().and_then(|n| cellbridge_core::provisioning::sanitize_name(&n)),
+        "phoneName": input.name,
     });
     platform.router_setup_start(&input.host, input.port, &request.to_string())?;
     Ok(Started { private_key, public_key })
@@ -152,7 +157,8 @@ impl App {
     pub fn open_setup_screen(&mut self) {
         let host = cellbridge_core::router_default_address(self.platform.router_gateway());
         self.setup = Setup {
-            host, port: "22".into(), username: "root".into(), priority: 1, stage: "idle".into(), choice: "new".into(),
+            host, port: "22".into(), username: "root".into(), priority: 1,
+            name: self.platform.device_name().and_then(|n| cellbridge_core::provisioning::sanitize_name(&n)).unwrap_or_default(), stage: "idle".into(), choice: "new".into(),
             data_use_mb: cellbridge_core::router_setup_data_use_mb(), ..Default::default()
         };
         self.push(Screen::RouterSetup);
@@ -183,7 +189,7 @@ impl App {
             Message::Login(field, text) => {
                 let s = &mut self.setup;
                 if s.is_busy() || s.saved.is_some() || s.stage == "choosePhone" { return Task::none(); }
-                match field { LoginField::Host => s.host = text, LoginField::Port => s.port = text, LoginField::Username => s.username = text, LoginField::Password => s.password = text }
+                match field { LoginField::Host => s.host = text, LoginField::Port => s.port = text, LoginField::Username => s.username = text, LoginField::Password => s.password = text, LoginField::Name => s.name = text }
                 Task::none()
             }
             Message::Priority(p) => { self.setup.priority = p; Task::none() }
@@ -225,7 +231,8 @@ impl App {
         let (host, port, username, password, priority) = (s.host.trim().to_string(), s.port.trim().parse::<u16>().unwrap_or(22), s.username.trim().to_string(), s.password.clone(), s.priority);
         let existing = s.private_key.clone().or_else(|| self.config.as_ref().map(|c| c.private_key.clone()));
         let platform = self.platform.clone();
-        let input = BeginInput { host, port, username, password, priority, choice, existing_key: existing };
+        let name = Some(self.setup.name.trim().to_string()).filter(|n| !n.is_empty());
+        let input = BeginInput { name, host, port, username, password, priority, choice, existing_key: existing };
         blocking(move || begin(platform.as_ref(), input), move |r| Message::RsStarted(generation, r))
     }
 
@@ -322,6 +329,8 @@ impl App {
             err(2),
             password_field("SSH password", &s.password, s.revealed, Message::RsReveal, |t| Message::Login(LoginField::Password, t)),
             err(3),
+            text_field("Phone name (shown on the router)", &s.name, |t| Message::Login(LoginField::Name, t)),
+            err(4),
         ].spacing(palette.space.md);
         let priorities: Vec<u8> = (1..=10).collect();
         let priority: Element<'_, Message> = if locked { muted(format!("Phone priority: {}", s.priority)) } else {

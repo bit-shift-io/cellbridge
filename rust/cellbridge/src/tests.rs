@@ -478,7 +478,7 @@ fn a_pair_that_does_not_match_is_refused() {
 fn begin_keeps_the_same_identity_on_retry_and_sends_the_address_apart_from_the_request() {
     use crate::screens::router_setup::{BeginInput, begin};
     let fake = Fake::new();
-    let input = |existing: Option<String>, choice: Option<&str>| BeginInput {
+    let input = |existing: Option<String>, choice: Option<&str>| BeginInput { name: None,
         host: "192.168.8.1".into(), port: 22, username: "root".into(), password: "pw".into(), priority: 3,
         choice: choice.map(str::to_string), existing_key: existing,
     };
@@ -490,7 +490,7 @@ fn begin_keeps_the_same_identity_on_retry_and_sends_the_address_apart_from_the_r
     let restarted = begin(&fake, input(None, Some("wg1"))).unwrap();
     assert_eq!(restarted.public_key, first.public_key);
     let call = fake.calls.lock().unwrap().iter().rev().find(|c| c.starts_with("router_setup_start")).unwrap().clone();
-    assert!(call.contains("\"phoneName\":\"Pixel-8\""), "the device name goes to the router in a form it accepts: {call}");
+    
     let (head, json) = call.split_once(":22:").unwrap();
     assert_eq!(head, "router_setup_start:192.168.8.1");
     let request: serde_json::Value = serde_json::from_str(json).unwrap();
@@ -504,7 +504,7 @@ fn a_known_host_key_pin_is_sent_with_the_request() {
     use crate::screens::router_setup::{BeginInput, begin};
     let fake = Fake::new();
     fake.save_host_pin("192.168.8.1:22", "SHA256:abc").unwrap();
-    begin(&fake, BeginInput { host: "192.168.8.1".into(), port: 22, username: "root".into(), password: "pw".into(), priority: 1, choice: None, existing_key: None }).unwrap();
+    begin(&fake, BeginInput { name: None, host: "192.168.8.1".into(), port: 22, username: "root".into(), password: "pw".into(), priority: 1, choice: None, existing_key: None }).unwrap();
     let call = fake.calls.lock().unwrap().last().unwrap().clone();
     assert!(call.contains("\"expectedFingerprint\":\"SHA256:abc\""), "{call}");
 }
@@ -592,7 +592,7 @@ fn an_unfinished_slot_is_offered_as_a_repair_and_choosing_it_sends_the_repair_ch
     let _ = a.view();
     // Continue starts the job with the chosen slot, which the core understands.
     use crate::screens::router_setup::{BeginInput, begin};
-    begin(&*fake, BeginInput { host: "192.168.8.1".into(), port: 22, username: "root".into(), password: "pw".into(), priority: 2,
+    begin(&*fake, BeginInput { name: None, host: "192.168.8.1".into(), port: 22, username: "root".into(), password: "pw".into(), priority: 2,
         choice: Some(a.setup.choice.clone()), existing_key: None }).unwrap();
     let start = fake.calls.lock().unwrap().iter().rev().find(|c| c.starts_with("router_setup_start")).cloned().unwrap();
     assert!(start.contains("\"phoneChoice\":\"repair-wg1\""), "{start}");
@@ -707,4 +707,27 @@ fn settings_lists_the_phones_screen() {
     let _ = a.view();
     run(&mut a, Message::OpenPhones);
     assert_eq!(a.screen(), Screen::Phones);
+}
+
+#[test]
+fn the_phone_name_starts_as_this_devices_name_in_a_form_the_router_accepts_and_can_be_changed() {
+    let (mut a, _) = setup_screen(Fake::with_config());
+    assert_eq!(a.setup.name, "Pixel-8");
+    run(&mut a, Message::Login(LoginField::Name, "Kitchen tablet".into()));
+    a.setup.show_errors = true;
+    assert!(a.setup.errors()[4].is_some(), "a name with a space is flagged before anything starts");
+    run(&mut a, Message::Login(LoginField::Name, "Kitchen-tablet".into()));
+    assert!(a.setup.errors().iter().all(Option::is_none));
+    run(&mut a, Message::Login(LoginField::Name, String::new()));
+    assert!(a.setup.errors().iter().all(Option::is_none), "a blank name is allowed; the router then shows the slot unnamed");
+    let _ = a.view();
+}
+
+#[test]
+fn the_chosen_name_is_what_the_router_is_sent() {
+    use crate::screens::router_setup::{BeginInput, begin};
+    let fake = Fake::new();
+    begin(&fake, BeginInput { name: Some("Kitchen-tablet".into()), host: "192.168.8.1".into(), port: 22, username: "root".into(), password: "pw".into(), priority: 1, choice: None, existing_key: None }).unwrap();
+    let call = fake.calls.lock().unwrap().last().unwrap().clone();
+    assert!(call.contains("\"phoneName\":\"Kitchen-tablet\""), "{call}");
 }
