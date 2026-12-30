@@ -537,3 +537,14 @@ fn the_data_use_notice_is_what_the_core_says() {
     assert_eq!(a.setup.data_use_mb, cellbridge_core::router_setup_data_use_mb());
     assert!(a.setup.data_use_mb > 0);
 }
+
+#[test]
+fn after_a_dropped_connection_the_cleared_password_is_not_flagged_as_a_mistake() {
+    let (mut a, fake) = setup_screen(Fake::with_config());
+    a.setup.show_errors = true;
+    a.setup.stage = "connecting".into();
+    snapshot(&mut a, &fake, r#"{"state":"error","logs":["Installing"],"error":"SSH connection ended before the script reported an exit status; retry reuses this phone"}"#);
+    assert!(a.setup.password.is_empty());
+    assert!(!a.setup.show_errors, "the form should not scold an empty field the app cleared itself");
+    assert!(a.setup.error.as_deref().unwrap().starts_with("SSH connection ended"));
+}

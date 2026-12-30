@@ -53,7 +53,7 @@ const BUSY: [&str; 5] = ["connecting", "uploading", "checkingInternet", "listing
 
 impl Setup {
     pub fn is_busy(&self) -> bool { self.starting || BUSY.contains(&self.stage.as_str()) }
-    fn clear_login(&mut self) { self.username = "root".into(); self.password.clear(); }
+    fn clear_login(&mut self) { self.username = "root".into(); self.password.clear(); self.show_errors = false; }
 
     fn errors(&self) -> [Option<&'static str>; 4] {
         let port = self.port.trim().parse::<u32>().ok().filter(|p| (1..=65535).contains(p));
