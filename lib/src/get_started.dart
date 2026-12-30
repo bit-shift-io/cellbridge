@@ -47,15 +47,24 @@ class GetStarted extends StatelessWidget {
 }
 
 /// Whether home Wi-Fi names can be read, asking for the permission once if not.
+/// The platform's request returns as soon as its dialog is up, so after asking
+/// this keeps checking until the user has answered or [waitUpTo] passes.
 /// A failing platform call counts as "not allowed".
 Future<bool> ensureWifiAccess({
   required Future<String> Function() status,
   required Future<void> Function() request,
+  Duration pollEvery = const Duration(milliseconds: 500),
+  Duration waitUpTo = const Duration(seconds: 25),
 }) async {
   try {
     if (await status() == 'ready') return true;
     await request();
-    return await status() == 'ready';
+    final deadline = DateTime.now().add(waitUpTo);
+    while (true) {
+      if (await status() == 'ready') return true;
+      if (DateTime.now().isAfter(deadline)) return false;
+      await Future<void>.delayed(pollEvery);
+    }
   } catch (_) {
     return false;
   }

@@ -128,6 +128,26 @@ void main() {
     expect(find.textContaining('location'), findsOneWidget);
   });
 
+  testWidgets('router setup started from Advanced also needs the permission', (tester) async {
+    _useIdleBridgeApi();
+    var opened = 0;
+    final backend = _MemoryBackend()..record = encodeBridgeConfig(_savedConfig);
+    await tester.pumpWidget(CellBridgeApp(
+      store: SettingsStore(backend: backend),
+      initialConfig: _savedConfig,
+      ensureAccess: () async => false,
+      routerSetup: (context, key) async { opened++; return null; },
+    ));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('open-config')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('settings-advanced')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('config-setup-router')));
+    await tester.pumpAndSettle();
+    expect(opened, 0);
+  });
+
   testWidgets('settings is a short list and Advanced opens the configuration', (tester) async {
     _useIdleBridgeApi();
     final backend = _MemoryBackend()..record = encodeBridgeConfig(_savedConfig);

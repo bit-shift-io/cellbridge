@@ -116,6 +116,23 @@ class _CellBridgeAppState extends State<CellBridgeApp> {
     )));
   }
 
+  /// Router setup behind the permission check, wherever it is started from.
+  /// Returns null (after saying why) when permission is missing.
+  Future<bridge.BridgeConfig?> _gatedRouterSetup(BuildContext context, String? privateKey) async {
+    if (!await _ensureAccess()) {
+      final android = _android;
+      String? missing;
+      try { missing = await android?.wifiPermissionStatus(); } catch (_) {}
+      _say(missing == null || missing == 'ready'
+              ? 'Setup needs the location permission to see your Wi-Fi name.'
+              : missing,
+          action: android == null ? null : SnackBarAction(label: 'Open app settings', onPressed: android.openAppSettings));
+      return null;
+    }
+    if (!context.mounted) return null;
+    return _runRouterSetup(context, privateKey);
+  }
+
   /// The front door: ask for the Wi-Fi permission, run setup, apply the result.
   Future<void> _setUpRouter() async {
     final context = _navigatorKey.currentContext;
@@ -124,14 +141,7 @@ class _CellBridgeAppState extends State<CellBridgeApp> {
       _say('Disconnect the bridge before router setup.');
       return;
     }
-    if (!await _ensureAccess()) {
-      final android = _android;
-      _say('Setup needs the location permission to see your Wi-Fi name.',
-          action: android == null ? null : SnackBarAction(label: 'Open app settings', onPressed: android.openAppSettings));
-      return;
-    }
-    if (!context.mounted) return;
-    final config = await _runRouterSetup(context, _config?.privateKey);
+    final config = await _gatedRouterSetup(context, _config?.privateKey);
     if (!mounted || config == null) return;
     setState(() => _config = config);
     _say('Router set up');
@@ -178,7 +188,7 @@ class _CellBridgeAppState extends State<CellBridgeApp> {
         builder: (_) => ConfigScreen(
           store: store,
           initialConfig: _config,
-          setupRouter: _hasRouterWifiFlow ? _runRouterSetup : null,
+          setupRouter: _hasRouterWifiFlow ? _gatedRouterSetup : null,
           testConnection: defaultTargetPlatform == TargetPlatform.android
               ? (config) =>
                     const MethodChannel('dev.cellbridge/bridge')

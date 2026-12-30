@@ -34,8 +34,19 @@ void main() {
       expect(requests, 1);
     });
 
+    test('granted a moment after the dialog closes: waits for it', () async {
+      final answers = ['Grant precise location', 'Grant precise location', 'Grant precise location', 'ready'];
+      expect(await ensureWifiAccess(
+        status: () async => answers.length > 1 ? answers.removeAt(0) : answers.first,
+        request: () async {},
+        pollEvery: const Duration(milliseconds: 1),
+        waitUpTo: const Duration(seconds: 2),
+      ), isTrue);
+    });
+
     test('still missing after the request: not allowed', () async {
-      expect(await ensureWifiAccess(status: () async => 'Grant precise location', request: () async {}), isFalse);
+      expect(await ensureWifiAccess(status: () async => 'Grant precise location', request: () async {},
+          pollEvery: const Duration(milliseconds: 1), waitUpTo: const Duration(milliseconds: 20)), isFalse);
     });
 
     test('a failing platform call is treated as not allowed', () async {
