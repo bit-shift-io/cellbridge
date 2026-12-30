@@ -1067,7 +1067,7 @@ esac
 
     def test_provision_lists_nothing_on_an_unconfigured_router(self):
         result = self.run_script("cellbridge-provision.sh", "list-phones")
-        self.assertIn('CELLBRIDGE-PHONES:{"phones":[]}', result.stdout)
+        self.assertIn('CELLBRIDGE-PHONES:{"phones":[],"stale":[]}', result.stdout)
         self.assertFalse((self.root / "etc/cellbridge-backup").exists())
 
     def test_register_replace_reuses_the_slot_and_rotates_the_preshared_key(self):
