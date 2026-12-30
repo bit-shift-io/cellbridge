@@ -4,6 +4,7 @@
 // ignore_for_file: invalid_use_of_internal_member, unused_import, unnecessary_import
 
 import 'config.dart';
+import 'error_help.dart';
 import 'frb_generated.dart';
 import 'keys.dart';
 
@@ -78,6 +79,11 @@ Future<String> routerDefaultAddress({String? gateway}) =>
 /// download the router's packages through this device. The setup screen shows it.
 Future<int> routerSetupDataUseMb() =>
     RustLib.instance.api.crateApiRouterSetupDataUseMb();
+
+/// Plain-words headline, fix and optional action for a bridge error, with the
+/// original text as detail. Unknown or missing text still gets a usable answer.
+Future<ErrorHelp> explainBridgeError({String? raw}) =>
+    RustLib.instance.api.crateApiExplainBridgeError(raw: raw);
 
 /// The router setup job's progress, as JSON.
 Future<String> routerSetupSnapshot() =>

@@ -102,6 +102,12 @@ pub fn router_setup_data_use_mb() -> u32 {
     crate::provisioning::PROXY_DATA_USE_MB
 }
 
+/// Plain-words headline, fix and optional action for a bridge error, with the
+/// original text as detail. Unknown or missing text still gets a usable answer.
+pub fn explain_bridge_error(raw: Option<String>) -> crate::error_help::ErrorHelp {
+    crate::error_help::explain(raw.as_deref())
+}
+
 /// The router setup job's progress, as JSON.
 pub fn router_setup_snapshot() -> String {
     crate::provisioning::snapshot_json()

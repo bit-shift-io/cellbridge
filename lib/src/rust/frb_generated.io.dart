@@ -10,6 +10,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:ffi' as ffi;
 
+import 'error_help.dart';
 import 'frb_generated.dart';
 import 'keys.dart';
 
@@ -45,6 +46,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   BridgeStatus dco_decode_bridge_status(dynamic raw);
+
+  @protected
+  ErrorHelp dco_decode_error_help(dynamic raw);
 
   @protected
   int dco_decode_i_32(dynamic raw);
@@ -101,6 +105,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   BridgeStatus sse_decode_bridge_status(SseDeserializer deserializer);
+
+  @protected
+  ErrorHelp sse_decode_error_help(SseDeserializer deserializer);
 
   @protected
   int sse_decode_i_32(SseDeserializer deserializer);
@@ -161,6 +168,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_bridge_status(BridgeStatus self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_error_help(ErrorHelp self, SseSerializer serializer);
 
   @protected
   void sse_encode_i_32(int self, SseSerializer serializer);
