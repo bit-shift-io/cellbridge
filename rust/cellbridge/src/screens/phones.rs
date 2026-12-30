@@ -224,7 +224,9 @@ impl App {
             for row_data in &p.phones {
                 let name = if row_data.label.is_empty() { "Unnamed phone".to_string() } else { row_data.label.clone() };
                 if let Some(e) = p.editing.as_ref().filter(|e| e.interface == row_data.interface) {
-                    let priorities: Vec<u8> = (1..=10).collect();
+                    // One per phone slot; a legacy higher value stays selectable on its own phone.
+                    let mut priorities: Vec<u8> = (1..=8).collect();
+                    if !priorities.contains(&e.priority) { priorities.push(e.priority); }
                     body = body.push(container(column![
                         styled_text(format!("{} · editing", row_data.interface), palette.role(TextRole::TitleMedium), palette.on_surface),
                         text_field("Name", &e.name, Message::PhName),

@@ -20,6 +20,8 @@ pub struct PhoneOption {
     pub enabled: bool,
     pub priority: Option<i64>,
     pub suggested_priority: Option<i64>,
+    /// What this choice can take; the person picks one after choosing.
+    pub priorities: Vec<u8>,
     pub age_seconds: Option<i64>,
     /// An unfinished slot from an interrupted setup.
     pub stale: bool,
@@ -119,6 +121,7 @@ pub fn parse_offer(value: &Value) -> Offer {
         enabled: o["enabled"].as_bool().unwrap_or(false),
         priority: o["priority"].as_i64(),
         suggested_priority: o["suggestedPriority"].as_i64(),
+        priorities: o["priorities"].as_array().map(|l| l.iter().filter_map(|v| v.as_u64().map(|v| v as u8)).collect()).unwrap_or_default(),
         age_seconds: o["handshakeAgeSeconds"].as_i64(),
         stale: o["stale"].as_bool().unwrap_or(false),
     }).collect()).unwrap_or_default();
@@ -332,11 +335,7 @@ impl App {
             text_field("Phone name (shown on the router)", &s.name, |t| Message::Login(LoginField::Name, t)),
             err(4),
         ].spacing(palette.space.md);
-        let priorities: Vec<u8> = (1..=10).collect();
-        let priority: Element<'_, Message> = if locked { muted(format!("Phone priority: {}", s.priority)) } else {
-            row![muted("Phone priority (1 is highest)"), pick_list(priorities, Some(s.priority), Message::Priority)].spacing(palette.space.md).align_y(iced::Alignment::Center).into()
-        };
-        body = body.push(priority).push(styled_text(stage_text(s), palette.role(TextRole::TitleMedium), palette.on_surface));
+        body = body.push(styled_text(stage_text(s), palette.role(TextRole::TitleMedium), palette.on_surface));
         if s.is_busy() { body = body.push(spinner()); }
         if s.stage == "choosePhone" { body = body.push(self.choices()); }
         if let Some(e) = &s.error { body = body.push(notice(e.clone(), true)); }
@@ -391,6 +390,11 @@ impl App {
                 muted(detail),
             ].spacing(palette.space.xxs));
         }
+        // The priority is chosen here, where the taken ones are known.
+        let allowed: Vec<u8> = offer.options.iter().find(|o| o.choice == s.choice).map(|o| o.priorities.clone()).filter(|p| !p.is_empty())
+            .unwrap_or_else(|| (1..=8).collect());
+        list = list.push(row![muted("Priority (1 is used first)"), pick_list(allowed, Some(s.priority), Message::Priority)]
+            .spacing(palette.space.md).align_y(iced::Alignment::Center));
         list.push(muted("Replacing a phone removes its access to the router.")).into()
     }
 }

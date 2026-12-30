@@ -72,6 +72,8 @@ pub struct PhoneOption {
     pub handshake_age_seconds: Option<u64>,
     /// A priority (1-10) the app can offer that no other phone holds.
     pub suggested_priority: u8,
+    /// The priorities this choice can take: those no other phone holds.
+    pub priorities: Vec<u8>,
     pub enabled: bool,
     /// An unfinished slot: choosing it repairs the slot, then adds this phone.
     pub stale: bool,
@@ -243,20 +245,32 @@ fn suggested_priority(phones: &[PhoneEntry], replacing: Option<&PhoneEntry>) -> 
     (1..=10u8).find(|value| !taken.contains(&u32::from(*value))).unwrap_or(10)
 }
 
+/// Priorities the skin may offer: one per phone slot, minus any another phone holds.
+/// A replaced phone keeps the right to its own, even a legacy one above the slot count.
+fn free_priorities(phones: &[PhoneEntry], replacing: Option<&PhoneEntry>) -> Vec<u8> {
+    let taken: std::collections::HashSet<u32> = phones.iter()
+        .filter(|p| replacing.is_none_or(|r| r.interface != p.interface)).map(|p| p.priority).collect();
+    let mut offered: Vec<u8> = (1..=PHONE_LIMIT as u8).filter(|v| !taken.contains(&u32::from(*v))).collect();
+    if let Some(own) = replacing.map(|r| r.priority).filter(|p| (1..=10).contains(p)) {
+        if !offered.contains(&(own as u8)) { offered.push(own as u8); offered.sort_unstable(); }
+    }
+    offered
+}
+
 /// Builds everything the skin needs to offer Add or Replace.
 fn phone_choice(phones: &[PhoneEntry], stale: &[String]) -> PhoneChoice {
     let full = phones.len() >= PHONE_LIMIT;
     let mut options = vec![PhoneOption {
         choice: "new".into(), label: String::new(), priority: None, handshake_age_seconds: None,
-        suggested_priority: suggested_priority(phones, None), enabled: !full, stale: false,
+        suggested_priority: suggested_priority(phones, None), priorities: free_priorities(phones, None), enabled: !full, stale: false,
     }];
     options.extend(phones.iter().map(|p| PhoneOption {
         choice: p.interface.clone(), label: p.label.clone(), priority: Some(p.priority),
-        handshake_age_seconds: p.handshake_age_seconds, suggested_priority: suggested_priority(phones, Some(p)), enabled: true, stale: false,
+        handshake_age_seconds: p.handshake_age_seconds, suggested_priority: suggested_priority(phones, Some(p)), priorities: free_priorities(phones, Some(p)), enabled: true, stale: false,
     }));
     options.extend(stale.iter().map(|slot| PhoneOption {
         choice: format!("repair-{slot}"), label: String::new(), priority: None, handshake_age_seconds: None,
-        suggested_priority: suggested_priority(phones, None), enabled: !full, stale: true,
+        suggested_priority: suggested_priority(phones, None), priorities: free_priorities(phones, None), enabled: !full, stale: true,
     }));
     let default_choice = if full { phones[0].interface.clone() } else { "new".into() };
     PhoneChoice { options, default_choice, full, limit: PHONE_LIMIT }
@@ -582,7 +596,10 @@ async fn run(socket: TcpStream, request: Request, progress: Progress, uplink: Up
             (None, Some(n)) => format!(" - {n}"),
             (None, None) => String::new(),
         };
-        let result = command(&handle, &format!("{proxy_env}sh {path}/cellbridge-provision.sh register '{}' {}{target}", request.phone_public_key, request.priority), None, &progress).await?;
+        // A phone already on the router keeps the priority it has, so a retry in a new
+        // session cannot collide with another phone's.
+        let priority = phones.iter().find(|p| p.current).filter(|p| (1..=10).contains(&p.priority)).map_or(request.priority, |p| p.priority as u8);
+        let result = command(&handle, &format!("{proxy_env}sh {path}/cellbridge-provision.sh register '{}' {priority}{target}", request.phone_public_key), None, &progress).await?;
         match result.code {
             0 => {
                 let settings = parse_result(&result.stdout, &request.phone_public_key)?;
@@ -959,7 +976,7 @@ mod tests {
         let (result, state, _, commands) = exercise_phones(true, false, &list, None).await;
         result.unwrap();
         assert_eq!(state.state, "success");
-        assert!(commands.iter().any(|c| c.contains("register '") && c.ends_with(" 1")));
+        assert!(commands.iter().any(|c| c.contains("register '") && c.ends_with(" 7")));
     }
 
     fn named(interface: &str, priority: u32, label: &str) -> String {
@@ -1081,12 +1098,31 @@ mod tests {
         assert!(parse_listing(b"CELLBRIDGE-PHONES:{\"phones\":[],\"stale\":[\"eth0\"]}\n").is_err());
     }
 
+    #[tokio::test]
+    async fn a_phone_already_on_the_router_is_registered_again_with_the_priority_it_has() {
+        let list = phones(&[phone("wg0", 1, false), phone("wg1", 4, true)]);
+        let (result, _, _, commands) = exercise_phones(true, false, &list, None).await;
+        result.unwrap();
+        assert!(commands.iter().any(|c| c.contains("register '") && c.ends_with(" 4")), "{commands:?}");
+    }
+
     fn entries(spec: &[(&str, u32)]) -> Vec<PhoneEntry> {
         spec.iter().map(|(i, p)| PhoneEntry { interface: (*i).into(), priority: *p, label: String::new(),
             handshake_age_seconds: None, current: false }).collect()
     }
     fn option<'a>(choice: &'a PhoneChoice, name: &str) -> &'a PhoneOption {
         choice.options.iter().find(|o| o.choice == name).unwrap()
+    }
+
+    #[test]
+    fn each_choice_lists_only_the_priorities_it_can_take_up_to_the_slot_count() {
+        let choice = phone_choice(&entries(&[("wg0", 1), ("wg1", 3)]), &["wg2".to_string()]);
+        assert_eq!(option(&choice, "new").priorities, [2, 4, 5, 6, 7, 8]);
+        assert_eq!(option(&choice, "wg1").priorities, [2, 3, 4, 5, 6, 7, 8], "a replaced phone may keep its own");
+        assert_eq!(option(&choice, "repair-wg2").priorities, [2, 4, 5, 6, 7, 8]);
+        let legacy = phone_choice(&entries(&[("wg0", 9), ("wg1", 2)]), &[]);
+        assert_eq!(option(&legacy, "wg0").priorities, [1, 3, 4, 5, 6, 7, 8, 9], "a legacy priority stays selectable on its own phone");
+        assert!(!option(&legacy, "new").priorities.contains(&9));
     }
 
     #[test]

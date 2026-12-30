@@ -757,3 +757,22 @@ fn add_this_device_leaves_the_list_for_setup_with_the_router_address_kept() {
     assert!(!a.screens.contains(&Screen::Phones));
     assert!(a.phones.password.is_empty(), "the login is not carried over");
 }
+
+#[test]
+fn the_priority_is_chosen_after_the_router_is_read_and_only_free_ones_are_offered() {
+    let (mut a, fake) = setup_screen(Fake::with_config());
+    let _ = a.view(); // the login page has no priority picker to get wrong
+    a.setup.stage = "listingPhones".into();
+    let offer = r#"{"state":"choosePhone","logs":[],"phoneOptions":{"defaultChoice":"new","full":false,"limit":8,"options":[
+      {"choice":"new","label":"","enabled":true,"suggestedPriority":2,"priorities":[2,3,4,5,6,7,8]},
+      {"choice":"wg0","label":"bmobile","enabled":true,"priority":1,"suggestedPriority":1,"priorities":[1,2,3,4,5,6,7,8],"handshakeAgeSeconds":3}]}}"#;
+    snapshot(&mut a, &fake, offer);
+    assert_eq!(a.setup.priority, 2, "adding starts on the lowest free priority, not on the one wg0 holds");
+    let new = a.setup.offer.as_ref().unwrap().options.iter().find(|o| o.choice == "new").unwrap();
+    assert!(!new.priorities.contains(&1));
+    run(&mut a, Message::RsChoice("wg0".into()));
+    assert_eq!(a.setup.priority, 1, "replacing keeps the replaced phone's own priority");
+    run(&mut a, Message::Priority(4));
+    assert_eq!(a.setup.priority, 4);
+    let _ = a.view();
+}
