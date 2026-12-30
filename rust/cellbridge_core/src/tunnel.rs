@@ -2,7 +2,7 @@
 //!
 //! [`Tunnel`] owns a boringtun [`Tunn`] and adapts its in-place, byte-slice API
 //! into one that returns owned packet buffers, so the rest of the core (and the
-//! `flutter_rust_bridge` boundary) never has to juggle scratch buffers.
+//! public API boundary) never has to juggle scratch buffers.
 
 use std::fmt;
 use std::sync::atomic::{AtomicU32, Ordering};

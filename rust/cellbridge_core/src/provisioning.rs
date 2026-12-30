@@ -1,4 +1,4 @@
-//! Router setup lives in the Rust core; Flutter only renders its snapshot.
+//! Router setup lives in the Rust core; the app only renders its snapshot.
 
 use base64::{Engine, engine::general_purpose::STANDARD};
 use russh::{ChannelMsg, client};
@@ -408,10 +408,10 @@ async fn command(handle: &client::Handle<HostVerifier>, text: &str, input: Optio
 }
 
 const SCRIPTS: [(&str, &str); 4] = [
-    ("cellbridge-setup.sh", include_str!("../../router/cellbridge-setup.sh")),
-    ("cellbridge-failover.sh", include_str!("../../router/cellbridge-failover.sh")),
-    ("cellbridge-revert.sh", include_str!("../../router/cellbridge-revert.sh")),
-    ("cellbridge-provision.sh", include_str!("../../router/cellbridge-provision.sh")),
+    ("cellbridge-setup.sh", include_str!("../../../router/cellbridge-setup.sh")),
+    ("cellbridge-failover.sh", include_str!("../../../router/cellbridge-failover.sh")),
+    ("cellbridge-revert.sh", include_str!("../../../router/cellbridge-revert.sh")),
+    ("cellbridge-provision.sh", include_str!("../../../router/cellbridge-provision.sh")),
 ];
 
 async fn run(socket: TcpStream, request: Request, progress: Progress, uplink: Uplink) -> Result<(), String> {

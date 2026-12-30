@@ -10,7 +10,7 @@
 //! Every counter is a relaxed atomic: they are diagnostics, read by another
 //! thread at leisure, and need no ordering with the data path. Readers diff two
 //! snapshots to get rates; nothing is reset on read, so several readers (the
-//! service logger, the Flutter UI) cannot disturb each other.
+//! service logger, the UI) cannot disturb each other.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};

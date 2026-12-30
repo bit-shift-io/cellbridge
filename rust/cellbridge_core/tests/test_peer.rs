@@ -1,4 +1,4 @@
-use cellbridge::{
+use cellbridge_core::{
     BridgeConfig, generate_keypair,
     test_peer::{PeerConfig, Scenario, TestPeer},
 };
@@ -35,7 +35,7 @@ async fn android_style_dual_stack_socket_accepts_ipv4_peer_replies() {
     let (tx, rx) = mpsc::channel(1);
     let (results, mut result_rx) = mpsc::channel(1);
     let task = tokio::spawn(peer.run(rx, results));
-    cellbridge::start_bridge(
+    cellbridge_core::start_bridge(
         BridgeConfig {
             private_key: phone.private_key,
             peer_public_key: router.public_key,
@@ -50,7 +50,7 @@ async fn android_style_dual_stack_socket_accepts_ipv4_peer_replies() {
     .unwrap();
     tx.send(Scenario::Handshake).await.unwrap();
     let result = result_rx.recv().await.unwrap();
-    cellbridge::stop_bridge().await.unwrap();
+    cellbridge_core::stop_bridge().await.unwrap();
     drop(tx);
     task.await.unwrap();
     assert!(
@@ -100,7 +100,7 @@ async fn persistent_peer_reauthenticates_after_bridge_changes_source_port() {
         }
     });
     for socket in [first, second] {
-        cellbridge::start_bridge(cfg.clone(), Some(socket.into_raw_fd()))
+        cellbridge_core::start_bridge(cfg.clone(), Some(socket.into_raw_fd()))
             .await
             .unwrap();
         tx.send(Scenario::Handshake).await.unwrap();
@@ -115,7 +115,7 @@ async fn persistent_peer_reauthenticates_after_bridge_changes_source_port() {
         .await
         .unwrap();
         let result = result_rx.recv().await.unwrap();
-        cellbridge::stop_bridge().await.unwrap();
+        cellbridge_core::stop_bridge().await.unwrap();
         assert!(
             result.passed,
             "persistent peer could not follow authenticated reconnect: {}",
@@ -184,7 +184,7 @@ async fn real_bridge_carries_multisegment_tcp_udp_and_rejects_bad_expectations()
         mtu: 1420,
         preshared_key: None,
     };
-    cellbridge::start_bridge(cfg, None).await.unwrap();
+    cellbridge_core::start_bridge(cfg, None).await.unwrap();
     cmd_tx.send(Scenario::Handshake).await.unwrap();
     assert!(result_rx.recv().await.unwrap().passed);
     let attacker = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
@@ -221,7 +221,7 @@ async fn real_bridge_carries_multisegment_tcp_udp_and_rejects_bad_expectations()
     // relay's duplicated datagrams are rejected as replays, which shows up as
     // decrypt errors, and the splice carried the response.
     let snapshot: serde_json::Value =
-        serde_json::from_str(&cellbridge::native::snapshot_json()).unwrap();
+        serde_json::from_str(&cellbridge_core::native::snapshot_json()).unwrap();
     let perf = &snapshot["perf"];
     assert!(perf["wg_rx_datagrams"].as_u64().unwrap() > 0, "{perf}");
     assert!(perf["tcp_out_segments"].as_u64().unwrap() > 0, "{perf}");
@@ -249,7 +249,7 @@ async fn real_bridge_carries_multisegment_tcp_udp_and_rejects_bad_expectations()
         assert_eq!(result_rx.recv().await.unwrap().passed, pass);
     }
     udp_server.await.unwrap();
-    cellbridge::stop_bridge().await.unwrap();
+    cellbridge_core::stop_bridge().await.unwrap();
     relay_task.abort();
     drop(cmd_tx);
     tokio::time::timeout(Duration::from_secs(2), peer_task)

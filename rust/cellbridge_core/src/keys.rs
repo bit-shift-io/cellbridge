@@ -1,6 +1,6 @@
 //! WireGuard key material: generation and public-key derivation.
 //!
-//! Keys cross the `flutter_rust_bridge` boundary as standard WireGuard base64:
+//! Keys cross the core's public API as standard WireGuard base64:
 //! 32 bytes encoded with the usual alphabet and `=` padding (44 characters).
 //! Derivation uses [`boringtun::x25519`], which applies X25519's standard
 //! scalar clamping (`k[0] &= 248; k[31] &= 127; k[31] |= 64`) internally.

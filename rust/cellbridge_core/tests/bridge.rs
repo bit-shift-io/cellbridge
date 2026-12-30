@@ -15,7 +15,7 @@ use std::time::Instant as StdInstant;
 
 use boringtun::noise::errors::WireGuardError;
 
-use cellbridge::{BridgeState, LinkEvent, TunnelError, build_udp_reply};
+use cellbridge_core::{BridgeState, LinkEvent, TunnelError, build_udp_reply};
 
 use support::*;
 

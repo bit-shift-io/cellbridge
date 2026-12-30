@@ -17,8 +17,8 @@ fn two_real_cli_processes_handshake_and_fetch_through_production_bridge() {
     }
     let dir = std::env::temp_dir().join(format!("cellbridge-process-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
-    let router = cellbridge::generate_keypair();
-    let phone = cellbridge::generate_keypair();
+    let router = cellbridge_core::generate_keypair();
+    let phone = cellbridge_core::generate_keypair();
     let key = dir.join("router.key");
     std::fs::write(&key, &router.private_key).unwrap();
     #[cfg(unix)]
@@ -54,7 +54,7 @@ fn two_real_cli_processes_handshake_and_fetch_through_production_bridge() {
     let config = dir.join("phone.json");
     std::fs::write(
         &config,
-        serde_json::to_vec(&cellbridge::BridgeConfig {
+        serde_json::to_vec(&cellbridge_core::BridgeConfig {
             private_key: phone.private_key,
             peer_public_key: router.public_key,
             address: "10.10.10.2/24".into(),
@@ -131,7 +131,7 @@ fn peer_ctrl_c_exits_even_when_stdin_is_still_open() {
         .arg(&key)
         .args([
             "--peer",
-            &cellbridge::generate_keypair().public_key,
+            &cellbridge_core::generate_keypair().public_key,
             "--listen",
             "127.0.0.1:0",
         ])

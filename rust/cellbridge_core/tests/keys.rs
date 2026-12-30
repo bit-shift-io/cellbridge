@@ -8,7 +8,7 @@
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 
-use cellbridge::{BridgeKeypair, derive_public_key, generate_keypair};
+use cellbridge_core::{BridgeKeypair, derive_public_key, generate_keypair};
 
 /// RFC 7748 §6.1 private key, base64 of the raw 32-byte scalar.
 const RFC7748_PRIVATE: &str = "dwdtCnMYpX08FsFyUbJmRd9ML4frwJkqsXf7pR25LCo=";

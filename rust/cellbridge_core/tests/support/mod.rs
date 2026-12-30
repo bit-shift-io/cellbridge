@@ -25,7 +25,7 @@ use smoltcp::iface::SocketHandle;
 use smoltcp::time::Instant;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
-use cellbridge::{
+use cellbridge_core::{
     BridgeConfig, BridgeMonitor, BridgeStatus, FlowId, Gateway, GatewayEvent, IoOp, LinkEvent,
     OutboundUdp, Routed, Stats, StatsCounters, TcpSpliceEngine, Tunnel, TunnelError, UdpForwarder,
     parse_udp,

@@ -1,4 +1,4 @@
-//! Narrow headless Android boundary; no Flutter engine required.
+//! Narrow headless Android boundary; no UI toolkit required.
 use jni::{
     JNIEnv,
     objects::{JObject, JString},

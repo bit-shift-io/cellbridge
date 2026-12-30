@@ -1,4 +1,4 @@
-use cellbridge::{
+use cellbridge_core::{
     BridgeConfig, connection_test, generate_keypair,
     test_peer::{PeerConfig, TestPeer},
 };
@@ -33,7 +33,7 @@ async fn one_shot_authenticates_without_forwarding_or_changing_service_state() {
     connection_test::handshake(cfg, socket, Duration::from_secs(2))
         .await
         .unwrap();
-    assert!(cellbridge::native::snapshot_json().contains("\"state\":\"idle\""));
+    assert!(cellbridge_core::native::snapshot_json().contains("\"state\":\"idle\""));
     assert!(
         std::net::UdpSocket::bind(address).is_ok(),
         "test socket was not closed"

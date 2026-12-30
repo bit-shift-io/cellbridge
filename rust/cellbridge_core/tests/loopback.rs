@@ -15,7 +15,7 @@ use std::time::Instant as StdInstant;
 
 use smoltcp::time::Instant;
 
-use cellbridge::{Gateway, Routed, UdpForwarder, build_udp_reply};
+use cellbridge_core::{Gateway, Routed, UdpForwarder, build_udp_reply};
 
 use support::*;
 

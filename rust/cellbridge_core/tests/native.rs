@@ -2,7 +2,7 @@ use std::net::UdpSocket;
 use std::os::fd::IntoRawFd;
 use std::sync::Mutex;
 
-use cellbridge::{BridgeConfig, BridgeState, generate_keypair, native};
+use cellbridge_core::{BridgeConfig, BridgeState, generate_keypair, native};
 
 static SERIAL: Mutex<()> = Mutex::new(());
 
@@ -38,13 +38,13 @@ fn native_runtime_survives_callers_and_can_restart() {
     for _ in 0..2 {
         native::start(config(), None).unwrap();
         std::thread::sleep(std::time::Duration::from_millis(200));
-        assert_eq!(cellbridge::status().state, BridgeState::Connecting);
+        assert_eq!(cellbridge_core::status().state, BridgeState::Connecting);
         assert!(native::start(config(), None).is_err());
         native::stop().unwrap();
-        assert_eq!(cellbridge::status().state, BridgeState::Idle);
+        assert_eq!(cellbridge_core::status().state, BridgeState::Idle);
     }
     native::stop().unwrap();
-    let events = cellbridge::diagnostics::snapshot();
+    let events = cellbridge_core::diagnostics::snapshot();
     assert!(events.iter().any(|event| event.message == "Connecting"));
     assert_eq!(events.last().unwrap().message, "Idle");
 }

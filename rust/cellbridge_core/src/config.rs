@@ -1,7 +1,7 @@
 //! Bridge configuration.
 //!
 //! `BridgeConfig` is a plain owned struct with public fields. It is destined to
-//! cross the `flutter_rust_bridge` boundary by value as an argument to
+//! cross the core's public API by value as an argument to
 //! `start_bridge`, so it holds no lifetimes and borrows nothing.
 
 /// Everything needed to bring up a WireGuard exit bridge.

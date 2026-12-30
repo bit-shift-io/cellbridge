@@ -1,10 +1,8 @@
-//! The `flutter_rust_bridge` surface.
+//! The core's public operations for the app and the platform shells.
 //!
 //! Everything here is a thin delegate: the bridge loop lives in
 //! [`crate::bridge`] and the data path in the core modules. Keeping this file to
-//! signatures keeps the generated Dart bindings small and readable.
-
-use flutter_rust_bridge::frb;
+//! signatures keeps the surface small and readable.
 
 use crate::bridge;
 use crate::config::BridgeConfig;
@@ -27,7 +25,6 @@ pub fn ping() -> String {
 ///
 /// Returns an error if the bridge is already running, the configuration is
 /// invalid, or the socket cannot be bound/adopted.
-#[frb]
 pub async fn start_bridge(cfg: BridgeConfig, wg_socket_fd: Option<i32>) -> Result<(), String> {
     bridge::start(cfg, wg_socket_fd).await
 }
@@ -40,13 +37,11 @@ pub async fn stop_bridge() -> Result<(), String> {
 }
 
 /// The current lifecycle state and last error, if any.
-#[frb(sync)]
 pub fn status() -> BridgeStatus {
     bridge::status()
 }
 
 /// The current byte, flow and rate counters.
-#[frb(sync)]
 pub fn stats() -> Stats {
     bridge::stats()
 }

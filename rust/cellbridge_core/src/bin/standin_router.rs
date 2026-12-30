@@ -1,4 +1,4 @@
-use cellbridge::test_peer::{PeerConfig, Scenario, TestPeer};
+use cellbridge_core::test_peer::{PeerConfig, Scenario, TestPeer};
 use std::{fs::OpenOptions, io::Write, path::Path};
 use tokio::sync::mpsc;
 mod common;
@@ -29,7 +29,7 @@ async fn run() -> Result<(), String> {
     let mode = args.first().map(String::as_str).ok_or(HELP)?;
     let path = Path::new(option(&args, "--key-file")?);
     if mode == "init" {
-        let keys = cellbridge::generate_keypair();
+        let keys = cellbridge_core::generate_keypair();
         let mut options = OpenOptions::new();
         options.write(true).create_new(true);
         #[cfg(unix)]
@@ -66,7 +66,7 @@ async fn run() -> Result<(), String> {
         .trim()
         .to_string();
     let public_key =
-        cellbridge::derive_public_key(private_key.clone()).map_err(|_| "invalid key file")?;
+        cellbridge_core::derive_public_key(private_key.clone()).map_err(|_| "invalid key file")?;
     let peer = TestPeer::bind(PeerConfig {
         private_key,
         peer_public_key: option(&args, "--peer")?.into(),

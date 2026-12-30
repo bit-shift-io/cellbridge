@@ -21,7 +21,7 @@ async fn run() -> Result<(), String> {
     }
     let text = std::fs::read_to_string(&args[1]).map_err(|_| "cannot read configuration file")?;
     let cfg = serde_json::from_str(&text).map_err(|_| "invalid configuration JSON")?;
-    tokio::task::spawn_blocking(move || cellbridge::native::start(cfg, None))
+    tokio::task::spawn_blocking(move || cellbridge_core::native::start(cfg, None))
         .await
         .map_err(|_| "bridge worker failed")??;
     println!("Bridge started; waiting for peer. Enter quit to stop.");
@@ -30,12 +30,12 @@ async fn run() -> Result<(), String> {
         tokio::select! {
             _ = tokio::signal::ctrl_c() => break,
             line = lines.recv() => match line {
-                Some(line) if line.trim() != "quit" => println!("{:?}", cellbridge::status().state),
+                Some(line) if line.trim() != "quit" => println!("{:?}", cellbridge_core::status().state),
                 _ => break,
             }
         }
     }
-    tokio::task::spawn_blocking(cellbridge::native::stop)
+    tokio::task::spawn_blocking(cellbridge_core::native::stop)
         .await
         .map_err(|_| "bridge worker failed")?
 }
