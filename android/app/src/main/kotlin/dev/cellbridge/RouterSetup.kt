@@ -58,11 +58,18 @@ internal class SetupInput(val host: String, val port: Int, val request: JSONObje
             require(trimmed.isNotEmpty() && trimmed.length <= 253 && !trimmed.any { it.isWhitespace() } && port in 1..65535)
             val username = request.optString("username")
             val password = request.optString("password")
-            val priority = request.optInt("priority", 0)
-            require(username.isNotBlank() && username.length <= 128 && password.length <= 4096 && priority in 1..10)
-            require(request.optString("phonePublicKey").length == 44)
-            val choice = if (request.isNull("phoneChoice")) null else request.optString("phoneChoice")
-            require(choice == null || choice == "new" || Regex("wg[0-7]").matches(choice))
+            require(username.isNotBlank() && username.length <= 128 && password.length <= 4096)
+            // The Phones screen only lists and edits phones: no key or priority is sent.
+            if (request.optString("mode", "register") != "phones") {
+                val priority = request.optInt("priority", 0)
+                require(priority in 1..10)
+                require(request.optString("phonePublicKey").length == 44)
+                val choice = if (request.isNull("phoneChoice")) null else request.optString("phoneChoice")
+                require(choice == null || choice == "new" || Regex("(repair-)?wg[0-7]").matches(choice))
+            }
+            if (!request.isNull("phoneName") && request.has("phoneName")) {
+                require(Regex("[A-Za-z0-9_.-]{1,64}").matches(request.optString("phoneName")))
+            }
             return SetupInput(trimmed, port, request)
         }
     }
