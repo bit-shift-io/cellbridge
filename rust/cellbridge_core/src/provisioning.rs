@@ -604,8 +604,10 @@ async fn run(socket: TcpStream, request: Request, progress: Progress, uplink: Up
 
 /// The Phones screen's job: make one change if asked, then list the router's phones.
 async fn manage(handle: &client::Handle<HostVerifier>, path: &str, request: &Request, progress: &Progress) -> Result<(), String> {
+    // With this device's key the router marks its own entry as `current`.
+    let own = if valid_key(&request.phone_public_key) { format!(" '{}'", request.phone_public_key) } else { String::new() };
     let list = || async {
-        let listing = command(handle, &format!("sh {path}/cellbridge-provision.sh list-phones"), None, progress).await?;
+        let listing = command(handle, &format!("sh {path}/cellbridge-provision.sh list-phones{own}"), None, progress).await?;
         if listing.code != 0 { return Err("Could not read the router's phone list; inspect the output above".to_string()); }
         parse_listing(&listing.stdout)
     };
@@ -1027,6 +1029,16 @@ mod tests {
         assert_eq!(view.phones.iter().map(|p| (p.interface.as_str(), p.label.as_str())).collect::<Vec<_>>(), [("wg0", "Pixel-8"), ("wg1", "Tablet")]);
         assert_eq!(view.stale, ["wg2"]);
         assert!(!o.commands.iter().any(|c| c.contains("check-internet") || c.contains(" register ") || c.contains("set-phone") || c.contains(" repair ")));
+    }
+
+    #[tokio::test]
+    async fn the_phones_job_sends_this_devices_key_so_the_router_can_mark_it() {
+        let o = exercise_with(true, two_phones(), no_uplink(), |r| { r.mode = Mode::Phones; r.priority = 0; }).await;
+        o.result.unwrap();
+        assert!(o.commands.iter().any(|c| c.ends_with(&format!("list-phones '{KEY}'"))), "{:?}", o.commands);
+        let o = exercise_with(true, two_phones(), no_uplink(), phones_job(None)).await;
+        o.result.unwrap();
+        assert!(o.commands.iter().any(|c| c.ends_with("list-phones")), "no key, no argument");
     }
 
     #[tokio::test]

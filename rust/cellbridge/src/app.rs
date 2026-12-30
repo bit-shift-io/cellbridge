@@ -120,7 +120,7 @@ impl App {
             Message::CheckCellular | Message::CellularDone(_) | Message::BatterySettings => self.update_diagnostics(message),
             Message::PhLogin(..) | Message::PhReveal | Message::PhLoad | Message::PhStarted(..) | Message::PhPoll | Message::PhSnapshot(..)
             | Message::PhTrust(_) | Message::PhEdit(_) | Message::PhName(_) | Message::PhPriority(_) | Message::PhEditCancel
-            | Message::PhSave | Message::PhRepair(_) => self.update_phones(message),
+            | Message::PhSave | Message::PhRepair(_) | Message::PhAddThisDevice => self.update_phones(message),
             _ => self.update_setup(message),
         }
     }
@@ -208,7 +208,7 @@ impl App {
 
     fn start_router_setup(&mut self) -> Task<Message> { self.start_gated(Screen::RouterSetup) }
 
-    fn start_gated(&mut self, target: Screen) -> Task<Message> {
+    pub fn start_gated(&mut self, target: Screen) -> Task<Message> {
         self.permission_target = target;
         if self.status.state != BridgeState::Idle {
             return self.say(if target == Screen::Phones { "Disconnect the bridge before managing router phones." } else { "Disconnect the bridge before router setup." });

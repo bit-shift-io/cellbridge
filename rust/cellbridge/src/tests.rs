@@ -731,3 +731,29 @@ fn the_chosen_name_is_what_the_router_is_sent() {
     let call = fake.calls.lock().unwrap().last().unwrap().clone();
     assert!(call.contains("\"phoneName\":\"Kitchen-tablet\""), "{call}");
 }
+
+#[test]
+fn the_phones_screen_marks_this_device_and_offers_to_add_it_when_it_is_missing() {
+    let (mut a, fake) = phones_screen(Fake::with_config());
+    phones_snapshot(&mut a, &fake, PHONES_LIST);
+    assert!(!a.phones.phones.iter().any(|r| r.current));
+    let _ = a.view(); // shows "Add this device"
+    let mine = PHONES_LIST.replacen("\"current\":false", "\"current\":true", 1);
+    phones_snapshot(&mut a, &fake, &mine);
+    assert!(a.phones.phones[0].current);
+    let _ = a.view(); // shows "this device", no add button
+}
+
+#[test]
+fn add_this_device_leaves_the_list_for_setup_with_the_router_address_kept() {
+    let (mut a, fake) = phones_screen(Fake::with_config());
+    phones_snapshot(&mut a, &fake, PHONES_LIST);
+    run(&mut a, Message::PhLogin(LoginField::Host, "10.0.0.1".into())); // ignored once the list is shown
+    a.phones.host = "10.0.0.1".into();
+    a.phones.port = "2222".into();
+    run(&mut a, Message::PhAddThisDevice);
+    assert_eq!(a.screen(), Screen::RouterSetup);
+    assert_eq!((a.setup.host.as_str(), a.setup.port.as_str()), ("10.0.0.1", "2222"));
+    assert!(!a.screens.contains(&Screen::Phones));
+    assert!(a.phones.password.is_empty(), "the login is not carried over");
+}

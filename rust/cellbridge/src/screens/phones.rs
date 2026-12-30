@@ -4,7 +4,8 @@
 
 use super::{gap, muted, page};
 use crate::app::{App, Screen, blocking};
-use crate::components::{ButtonVariant, button, button_maybe, dialog, notice, password_field, spinner, styled_text, text_field};
+use crate::icons;
+use crate::components::{ButtonVariant, button, button_maybe, icon_label_button, dialog, notice, password_field, spinner, styled_text, text_field};
 use crate::message::{LoginField, Message};
 use crate::screens::router_setup::last_seen;
 use crate::theme::{self, TextRole};
@@ -13,7 +14,7 @@ use iced::{Element, Fill, Task};
 use serde_json::{Value, json};
 
 #[derive(Clone, Debug, PartialEq)]
-pub struct PhoneRow { pub interface: String, pub priority: u32, pub label: String, pub age_seconds: Option<i64> }
+pub struct PhoneRow { pub interface: String, pub priority: u32, pub label: String, pub age_seconds: Option<i64>, pub current: bool }
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Editing { pub interface: String, pub name: String, pub priority: u8 }
@@ -58,6 +59,7 @@ fn parse_view(value: &Value) -> (Vec<PhoneRow>, Vec<String>) {
         priority: p["priority"].as_u64().unwrap_or(0) as u32,
         label: p["label"].as_str().unwrap_or_default().into(),
         age_seconds: p["handshakeAgeSeconds"].as_i64(),
+        current: p["current"].as_bool().unwrap_or(false),
     }).collect()).unwrap_or_default();
     let stale = value["stale"].as_array().map(|l| l.iter().filter_map(|s| s.as_str().map(str::to_string)).collect()).unwrap_or_default();
     (phones, stale)
@@ -99,9 +101,12 @@ impl App {
         let generation = p.generation;
         let (host, port) = (p.host.trim().to_string(), p.port.trim().parse::<u16>().unwrap_or(22));
         let pin = self.platform.host_pin(&format!("{host}:{port}"));
+        // This device's own key, so the router can say which phone it is.
+        let own_key = self.config.as_ref().map(|c| c.private_key.clone()).or_else(|| self.platform.identity())
+            .filter(|k| !k.is_empty()).and_then(|k| cellbridge_core::derive_public_key(k).ok());
         let request = json!({
             "username": p.username.trim(), "password": p.password, "mode": "phones",
-            "expectedFingerprint": pin, "edit": edit,
+            "expectedFingerprint": pin, "edit": edit, "phonePublicKey": own_key,
         }).to_string();
         let platform = self.platform.clone();
         blocking(move || platform.router_setup_start(&host, port, &request), move |r| Message::PhStarted(generation, r))
@@ -190,6 +195,14 @@ impl App {
                 }
                 self.run_phones(Some(json!({ "kind": "update", "interface": e.interface, "priority": e.priority, "name": e.name })))
             }
+            Message::PhAddThisDevice => {
+                let (host, port) = (self.phones.host.clone(), self.phones.port.clone());
+                let _ = self.leave_phones();
+                let task = self.start_gated(Screen::RouterSetup);
+                // Carry the router address over, so it is not typed twice.
+                if self.screen() == Screen::RouterSetup { self.setup.host = host; self.setup.port = port; }
+                task
+            }
             Message::PhRepair(interface) => self.run_phones(Some(json!({ "kind": "repair", "interface": interface }))),
             _ => Task::none(),
         }
@@ -220,9 +233,10 @@ impl App {
                     ].spacing(palette.space.md)).padding(palette.space.md).width(Fill)
                         .style(move |_| container::Style { background: Some(palette.surface_container.into()), border: iced::border::rounded(palette.radius.md), ..Default::default() }));
                 } else {
+                    let this = if row_data.current { " · this device" } else { "" };
                     body = body.push(row![
                         column![
-                            styled_text(format!("{} · {name}", row_data.interface), palette.role(TextRole::BodyLarge), palette.on_surface),
+                            styled_text(format!("{} · {name}{this}", row_data.interface), palette.role(TextRole::BodyLarge), palette.on_surface),
                             muted(format!("Priority {} · {}", row_data.priority, last_seen(row_data.age_seconds))),
                         ].spacing(palette.space.xxs).width(Fill),
                         button_maybe("Edit", ButtonVariant::Tonal, (!p.is_busy()).then(|| Message::PhEdit(row_data.interface.clone()))),
@@ -239,6 +253,11 @@ impl App {
                 ].align_y(iced::Alignment::Center).spacing(palette.space.md));
             }
             if p.phones.is_empty() && p.stale.is_empty() { body = body.push(muted("No phones are registered on this router yet.")); }
+            // This device is not on the router: setup is one tap away.
+            if !p.phones.iter().any(|r| r.current) && p.phones.len() < 8 {
+                body = body.push(gap(palette.space.sm)).push(muted("This device is not on the router yet."))
+                    .push(icon_label_button(icons::ROUTER, "Add this device", ButtonVariant::Filled, (!p.is_busy()).then_some(Message::PhAddThisDevice)));
+            }
         }
         if p.is_busy() { body = body.push(spinner()); }
         if let Some(e) = &p.error { body = body.push(notice(e.clone(), true)); }
@@ -246,7 +265,6 @@ impl App {
             iced::widget::space::horizontal(),
             button_maybe("Show phones", ButtonVariant::Filled, (!p.is_busy() && p.fingerprint.is_none()).then_some(Message::PhLoad)),
         ].into());
-        let _ = gap;
         let base = page(self, "Phones on this router", true, body.into(), footer);
         match &p.fingerprint {
             Some(fp) if p.stage == "hostKey" => iced::widget::stack![base, container(container(dialog(

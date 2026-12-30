@@ -80,6 +80,7 @@ pub enum Message {
     PhEditCancel,
     PhSave,
     PhRepair(String),
+    PhAddThisDevice,
     RsFinish,
     RsCopyLogs,
     // results the app saved
