@@ -5,11 +5,11 @@
 use super::{gap, muted, page};
 use crate::app::{App, Screen, blocking};
 use crate::icons;
-use crate::components::{ButtonVariant, button, button_maybe, icon_label_button, dialog, notice, password_field, spinner, styled_text, text_field};
+use crate::components::{ButtonVariant, button, button_maybe, icon_button_maybe, icon_label_button, dialog, notice, password_field, spinner, styled_text, text_field};
 use crate::message::{LoginField, Message};
 use crate::screens::router_setup::last_seen;
 use crate::theme::{self, TextRole};
-use iced::widget::{column, container, pick_list, row};
+use iced::widget::{column, container, row};
 use iced::{Element, Fill, Task};
 use serde_json::{Value, json};
 
@@ -17,7 +17,7 @@ use serde_json::{Value, json};
 pub struct PhoneRow { pub interface: String, pub priority: u32, pub label: String, pub age_seconds: Option<i64>, pub current: bool }
 
 #[derive(Clone, Debug, PartialEq)]
-pub struct Editing { pub interface: String, pub name: String, pub priority: u8 }
+pub struct Editing { pub interface: String, pub name: String }
 
 #[derive(Default)]
 pub struct Phones {
@@ -53,6 +53,16 @@ impl Phones {
     }
 }
 
+/// The phones in their new order after moving one a place up (-1) or down (+1); the list order is the priority.
+pub fn moved_order(rows: &[PhoneRow], interface: &str, delta: i8) -> Option<Vec<String>> {
+    let mut order: Vec<String> = rows.iter().map(|r| r.interface.clone()).collect();
+    let at = order.iter().position(|i| i == interface)?;
+    let to = at as i64 + i64::from(delta);
+    if to < 0 || to >= order.len() as i64 { return None; }
+    order.swap(at, to as usize);
+    Some(order)
+}
+
 fn parse_view(value: &Value) -> (Vec<PhoneRow>, Vec<String>) {
     let phones = value["phones"].as_array().map(|l| l.iter().map(|p| PhoneRow {
         interface: p["interface"].as_str().unwrap_or_default().into(),
@@ -61,6 +71,9 @@ fn parse_view(value: &Value) -> (Vec<PhoneRow>, Vec<String>) {
         age_seconds: p["handshakeAgeSeconds"].as_i64(),
         current: p["current"].as_bool().unwrap_or(false),
     }).collect()).unwrap_or_default();
+    let mut phones: Vec<PhoneRow> = phones;
+    // The list order is the priority order.
+    phones.sort_by(|a, b| a.priority.cmp(&b.priority).then_with(|| a.interface.cmp(&b.interface)));
     let stale = value["stale"].as_array().map(|l| l.iter().filter_map(|s| s.as_str().map(str::to_string)).collect()).unwrap_or_default();
     (phones, stale)
 }
@@ -181,19 +194,23 @@ impl App {
             }
             Message::PhEdit(interface) => {
                 if let Some(row) = self.phones.phones.iter().find(|r| r.interface == interface) {
-                    self.phones.editing = Some(Editing { interface, name: row.label.clone(), priority: row.priority.clamp(1, 10) as u8 });
+                    self.phones.editing = Some(Editing { interface, name: row.label.clone() });
                 }
                 Task::none()
             }
             Message::PhName(text) => { if let Some(e) = &mut self.phones.editing { e.name = text; } Task::none() }
-            Message::PhPriority(priority) => { if let Some(e) = &mut self.phones.editing { e.priority = priority; } Task::none() }
+            Message::PhMove(interface, delta) => match moved_order(&self.phones.phones, &interface, delta) {
+                Some(order) => self.run_phones(Some(json!({ "kind": "reorder", "order": order }))),
+                None => Task::none(),
+            },
             Message::PhEditCancel => { self.phones.editing = None; Task::none() }
             Message::PhSave => {
                 let Some(e) = self.phones.editing.clone() else { return Task::none() };
                 if !cellbridge_core::provisioning::valid_name(&e.name) {
                     return self.say("A name can use letters, digits, dot, dash and underscore.");
                 }
-                self.run_phones(Some(json!({ "kind": "update", "interface": e.interface, "priority": e.priority, "name": e.name })))
+                let priority = self.phones.phones.iter().find(|r| r.interface == e.interface).map_or(1, |r| r.priority.clamp(1, 10));
+                self.run_phones(Some(json!({ "kind": "update", "interface": e.interface, "priority": priority, "name": e.name })))
             }
             Message::PhAddThisDevice => {
                 let (host, port) = (self.phones.host.clone(), self.phones.port.clone());
@@ -220,26 +237,27 @@ impl App {
                 .push(password_field("SSH password", &p.password, p.revealed, Message::PhReveal, |t| Message::PhLogin(LoginField::Password, t)));
             if let (true, Some(e)) = (p.show_errors, p.missing()) { body = body.push(notice(e, true)); }
         } else {
-            body = body.push(muted("Priority 1 is used first. Names help you tell phones apart on the router."));
-            for row_data in &p.phones {
+            body = body.push(muted("The phone at the top is used first. Use the arrows to change the order."));
+            let last = p.phones.len().saturating_sub(1);
+            for (place, row_data) in p.phones.iter().enumerate() {
                 let name = if row_data.label.is_empty() { "Unnamed phone".to_string() } else { row_data.label.clone() };
                 if let Some(e) = p.editing.as_ref().filter(|e| e.interface == row_data.interface) {
-                    // One per phone slot; a legacy higher value stays selectable on its own phone.
-                    let mut priorities: Vec<u8> = (1..=8).collect();
-                    if !priorities.contains(&e.priority) { priorities.push(e.priority); }
                     body = body.push(container(column![
                         styled_text(format!("{} · editing", row_data.interface), palette.role(TextRole::TitleMedium), palette.on_surface),
                         text_field("Name", &e.name, Message::PhName),
-                        row![muted("Priority (1 is highest)"), pick_list(priorities, Some(e.priority), Message::PhPriority)].spacing(palette.space.md).align_y(iced::Alignment::Center),
                         row![button("Cancel", ButtonVariant::Text, Message::PhEditCancel), button_maybe("Save", ButtonVariant::Filled, (!p.is_busy()).then_some(Message::PhSave))].spacing(palette.space.sm),
                     ].spacing(palette.space.md)).padding(palette.space.md).width(Fill)
                         .style(move |_| container::Style { background: Some(palette.surface_container.into()), border: iced::border::rounded(palette.radius.md), ..Default::default() }));
                 } else {
                     let this = if row_data.current { " · this device" } else { "" };
+                    let idle = !p.is_busy();
+                    let (up, down) = (row_data.interface.clone(), row_data.interface.clone());
                     body = body.push(row![
+                        icon_button_maybe(icons::ARROW_UP, (idle && place > 0).then(|| Message::PhMove(up, -1))),
+                        icon_button_maybe(icons::ARROW_DOWN, (idle && place < last).then(|| Message::PhMove(down, 1))),
                         column![
-                            styled_text(format!("{} · {name}{this}", row_data.interface), palette.role(TextRole::BodyLarge), palette.on_surface),
-                            muted(format!("Priority {} · {}", row_data.priority, last_seen(row_data.age_seconds))),
+                            styled_text(format!("{}. {name}{this}", place + 1), palette.role(TextRole::BodyLarge), palette.on_surface),
+                            muted(format!("{} · {}", row_data.interface, last_seen(row_data.age_seconds))),
                         ].spacing(palette.space.xxs).width(Fill),
                         button_maybe("Edit", ButtonVariant::Tonal, (!p.is_busy()).then(|| Message::PhEdit(row_data.interface.clone()))),
                     ].align_y(iced::Alignment::Center).spacing(palette.space.md));

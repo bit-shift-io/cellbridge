@@ -119,7 +119,7 @@ impl App {
             | Message::PasteCancel | Message::OverwriteKeys(_) => self.update_advanced(message),
             Message::CheckCellular | Message::CellularDone(_) | Message::BatterySettings => self.update_diagnostics(message),
             Message::PhLogin(..) | Message::PhReveal | Message::PhLoad | Message::PhStarted(..) | Message::PhPoll | Message::PhSnapshot(..)
-            | Message::PhTrust(_) | Message::PhEdit(_) | Message::PhName(_) | Message::PhPriority(_) | Message::PhEditCancel
+            | Message::PhTrust(_) | Message::PhEdit(_) | Message::PhName(_) | Message::PhMove(..) | Message::PhEditCancel
             | Message::PhSave | Message::PhRepair(_) | Message::PhAddThisDevice => self.update_phones(message),
             _ => self.update_setup(message),
         }

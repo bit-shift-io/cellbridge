@@ -36,6 +36,10 @@
 #       phone inventory, no peer, and not someone else's tunnel. Refuses
 #       anything else, so it can never remove a registered phone.
 #
+#   sh cellbridge-provision.sh reorder wgA wgB ...
+#       Gives every registered phone a priority from its place in the list
+#       (first is 1). The list must name each phone exactly once.
+#
 #   sh cellbridge-provision.sh set-phone wgN PRIORITY [NAME]
 #       Changes a registered phone's priority (1-10, unused) and name only.
 set -u
@@ -214,6 +218,16 @@ repair() {
 	log "Removed the unfinished $slot"
 }
 
+reorder() {
+	[ $# -ge 1 ] || die "reorder needs the phones in their new order"
+	for slot in "$@"; do
+		case "$slot" in wg[0-7]) : ;; *) die "reorder takes slots, wg0 through wg7" ;; esac
+	done
+	acquire_lock
+	[ -f "$SETUP" ] || die "cellbridge-setup.sh must be beside this script"
+	sh "$SETUP" --reorder "$*" >&2
+}
+
 set_phone() {
 	slot=${1:-}
 	priority=${2:-}
@@ -238,8 +252,9 @@ case "${1:-}" in
 	register) shift; register "$@" ;;
 	repair) shift; repair "$@" ;;
 	set-phone) shift; set_phone "$@" ;;
+	reorder) shift; reorder "$@" ;;
 	-h|--help|"")
-		printf 'Usage: %s [check-internet|feeds|list-phones [KEY]|register KEY PRIORITY [REPLACE_IF|-] [NAME]|repair wgN|set-phone wgN PRIORITY [NAME]]\n' "$0" >&2
+		printf 'Usage: %s [check-internet|feeds|list-phones [KEY]|register KEY PRIORITY [REPLACE_IF|-] [NAME]|repair wgN|set-phone wgN PRIORITY [NAME]|reorder wgA wgB ...]\n' "$0" >&2
 		[ "${1:-}" = "-h" ] || [ "${1:-}" = "--help" ] || exit 1
 		;;
 	*) printf 'Usage: %s [check-internet|feeds|list-phones [KEY]|register KEY PRIORITY [REPLACE_IF|-] [NAME]|repair wgN|set-phone wgN PRIORITY [NAME]]\n' "$0" >&2; exit 1 ;;

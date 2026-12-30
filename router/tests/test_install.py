@@ -841,6 +841,22 @@ esac
         self.run_script("cellbridge-provision.sh", "set-phone", "wg1", "11", success=False)
         self.run_script("cellbridge-provision.sh", "set-phone", "wg6", "3", success=False)
 
+    def test_reorder_makes_list_order_the_priority_and_keeps_names(self):
+        self.run_script("cellbridge-provision.sh", "register", PHONE_PUBLIC, "5", "-", "First")
+        self.run_script("cellbridge-provision.sh", "register", KEY2, "7", "-", "Second")
+        self.run_script("cellbridge-provision.sh", "register", "C" * 43 + "=", "9", "-", "Third")
+        self.run_script("cellbridge-provision.sh", "reorder", "wg2", "wg0", "wg1")
+        phones = {p["interface"]: (p["priority"], p["label"]) for p in self.listed()["phones"]}
+        self.assertEqual(phones, {"wg2": (1, "Third"), "wg0": (2, "First"), "wg1": (3, "Second")})
+
+    def test_reorder_refuses_a_list_that_is_not_every_phone_exactly_once(self):
+        self.run_script("cellbridge-provision.sh", "register", PHONE_PUBLIC, "5")
+        self.run_script("cellbridge-provision.sh", "register", KEY2, "7")
+        before = (self.root / "etc/cellbridge-phones.conf").read_bytes()
+        for bad in (["wg0"], ["wg0", "wg0"], ["wg0", "wg1", "wg2"], ["wg0", "eth0"], []):
+            self.run_script("cellbridge-provision.sh", "reorder", *bad, success=False)
+        self.assertEqual((self.root / "etc/cellbridge-phones.conf").read_bytes(), before)
+
     def test_unmarked_existing_interface_cannot_be_adopted(self):
         self.add_wireguard_interface("wg1", 51900)
         before = (self.root / "etc/config/network").read_bytes()

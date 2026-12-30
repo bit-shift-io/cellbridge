@@ -51,15 +51,21 @@ pub fn icon_label_button<'a, M: Clone + 'a>(glyph: char, label: impl Into<String
 
 /// A round button holding only a glyph, for an app bar action.
 pub fn icon_button<'a, M: Clone + 'a>(glyph: char, on_press: M) -> Element<'a, M> {
+    icon_button_maybe(glyph, Some(on_press))
+}
+
+/// A glyph-only button that shows disabled when `on_press` is `None`.
+pub fn icon_button_maybe<'a, M: Clone + 'a>(glyph: char, on_press: Option<M>) -> Element<'a, M> {
     let palette = theme::active();
-    widget_button(super::icon(glyph, palette.metrics.icon_size, palette.on_surface)).padding(palette.space.sm)
+    let color = if on_press.is_some() { palette.on_surface } else { palette.disabled(palette.on_surface) };
+    widget_button(super::icon(glyph, palette.metrics.icon_size, color)).padding(palette.space.sm)
         .style(move |_, status| widget_button::Style {
             background: matches!(status, widget_button::Status::Hovered | widget_button::Status::Pressed)
                 .then(|| Color { a: palette.states.hover, ..palette.on_surface }.into()),
             border: Border { radius: 999.0.into(), ..Border::default() },
             ..Default::default()
         })
-        .on_press(on_press).into()
+        .on_press_maybe(on_press).into()
 }
 
 fn build<'a, M: Clone + 'a>(glyph: Option<char>, label: String, variant: ButtonVariant, on_press: Option<M>) -> Element<'a, M> {

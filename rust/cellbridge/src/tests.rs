@@ -654,14 +654,12 @@ fn editing_a_phone_starts_from_its_values_and_saving_checks_the_name_first() {
     let (mut a, fake) = phones_screen(Fake::with_config());
     phones_snapshot(&mut a, &fake, PHONES_LIST);
     run(&mut a, Message::PhEdit("wg0".into()));
-    assert_eq!(a.phones.editing, Some(crate::screens::phones::Editing { interface: "wg0".into(), name: "Pixel-8".into(), priority: 1 }));
+    assert_eq!(a.phones.editing, Some(crate::screens::phones::Editing { interface: "wg0".into(), name: "Pixel-8".into() }));
     run(&mut a, Message::PhName("bad name!".into()));
     run(&mut a, Message::PhSave);
     assert!(!a.phones.starting, "a name the router cannot store never leaves the app");
     assert_eq!(a.toast.as_ref().unwrap().text, "A name can use letters, digits, dot, dash and underscore.");
     run(&mut a, Message::PhName("Pixel-8-Pro".into()));
-    run(&mut a, Message::PhPriority(3));
-    assert_eq!(a.phones.editing.as_ref().unwrap().priority, 3);
     run(&mut a, Message::PhEditCancel);
     assert!(a.phones.editing.is_none());
     let _ = a.view();
@@ -759,20 +757,37 @@ fn add_this_device_leaves_the_list_for_setup_with_the_router_address_kept() {
 }
 
 #[test]
-fn the_priority_is_chosen_after_the_router_is_read_and_only_free_ones_are_offered() {
+fn a_new_phone_starts_at_the_end_of_the_list_and_a_replacement_keeps_its_place() {
     let (mut a, fake) = setup_screen(Fake::with_config());
-    let _ = a.view(); // the login page has no priority picker to get wrong
+    let _ = a.view(); // no priority picker on the login page or the choice
     a.setup.stage = "listingPhones".into();
     let offer = r#"{"state":"choosePhone","logs":[],"phoneOptions":{"defaultChoice":"new","full":false,"limit":8,"options":[
-      {"choice":"new","label":"","enabled":true,"suggestedPriority":2,"priorities":[2,3,4,5,6,7,8]},
-      {"choice":"wg0","label":"bmobile","enabled":true,"priority":1,"suggestedPriority":1,"priorities":[1,2,3,4,5,6,7,8],"handshakeAgeSeconds":3}]}}"#;
+      {"choice":"new","label":"","enabled":true,"suggestedPriority":3,"priorities":[3,4,5,6,7,8]},
+      {"choice":"wg0","label":"bmobile","enabled":true,"priority":1,"suggestedPriority":1,"priorities":[1,3,4,5,6,7,8],"handshakeAgeSeconds":3}]}}"#;
     snapshot(&mut a, &fake, offer);
-    assert_eq!(a.setup.priority, 2, "adding starts on the lowest free priority, not on the one wg0 holds");
-    let new = a.setup.offer.as_ref().unwrap().options.iter().find(|o| o.choice == "new").unwrap();
-    assert!(!new.priorities.contains(&1));
+    assert_eq!(a.setup.priority, 3, "adding goes after the last phone");
     run(&mut a, Message::RsChoice("wg0".into()));
-    assert_eq!(a.setup.priority, 1, "replacing keeps the replaced phone's own priority");
-    run(&mut a, Message::Priority(4));
-    assert_eq!(a.setup.priority, 4);
+    assert_eq!(a.setup.priority, 1, "replacing keeps the replaced phone's place");
+    let _ = a.view();
+}
+
+#[test]
+fn the_phones_are_listed_by_priority_and_an_arrow_swaps_a_phone_with_its_neighbour() {
+    use crate::screens::phones::moved_order;
+    let (mut a, fake) = phones_screen(Fake::with_config());
+    let shuffled = r#"{"state":"phones","logs":[],"phones":{"phones":[
+      {"interface":"wg2","priority":3,"label":"C","handshakeAgeSeconds":null,"current":false},
+      {"interface":"wg0","priority":1,"label":"A","handshakeAgeSeconds":null,"current":false},
+      {"interface":"wg1","priority":2,"label":"B","handshakeAgeSeconds":null,"current":false}],"stale":[]}}"#;
+    phones_snapshot(&mut a, &fake, shuffled);
+    assert_eq!(a.phones.phones.iter().map(|r| r.interface.as_str()).collect::<Vec<_>>(), ["wg0", "wg1", "wg2"]);
+    let rows = &a.phones.phones;
+    assert_eq!(moved_order(rows, "wg2", -1).unwrap(), ["wg0", "wg2", "wg1"]);
+    assert_eq!(moved_order(rows, "wg0", 1).unwrap(), ["wg1", "wg0", "wg2"]);
+    assert!(moved_order(rows, "wg0", -1).is_none() && moved_order(rows, "wg2", 1).is_none() && moved_order(rows, "wg9", 1).is_none());
+    run(&mut a, Message::PhMove("wg0".into(), -1));
+    assert!(!a.phones.starting, "the top phone has nowhere to go");
+    run(&mut a, Message::PhMove("wg1".into(), -1));
+    assert!(a.phones.starting, "moving up asks the core to save the new order");
     let _ = a.view();
 }

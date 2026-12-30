@@ -9,7 +9,7 @@ use crate::message::{LoginField, Message, Started};
 use crate::theme::{self, TextRole};
 use cellbridge_core::setup_payload::{self, SETUP_PREFIX};
 use cellbridge_core::{BridgeConfig, BridgeState};
-use iced::widget::{column, container, pick_list, row};
+use iced::widget::{column, container, row};
 use iced::{Element, Fill, Task};
 use serde_json::Value;
 
@@ -390,11 +390,6 @@ impl App {
                 muted(detail),
             ].spacing(palette.space.xxs));
         }
-        // The priority is chosen here, where the taken ones are known.
-        let allowed: Vec<u8> = offer.options.iter().find(|o| o.choice == s.choice).map(|o| o.priorities.clone()).filter(|p| !p.is_empty())
-            .unwrap_or_else(|| (1..=8).collect());
-        list = list.push(row![muted("Priority (1 is used first)"), pick_list(allowed, Some(s.priority), Message::Priority)]
-            .spacing(palette.space.md).align_y(iced::Alignment::Center));
-        list.push(muted("Replacing a phone removes its access to the router.")).into()
+        list.push(muted("A new phone goes to the end of the list; you can reorder phones later in Settings.")).push(muted("Replacing a phone removes its access to the router.")).into()
     }
 }

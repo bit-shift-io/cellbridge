@@ -49,6 +49,8 @@ pub enum Mode {
 pub enum Edit {
     Update { interface: String, priority: u8, name: String },
     Repair { interface: String },
+    /// Every registered phone, once, in the new order: first is used first.
+    Reorder { order: Vec<String> },
 }
 
 /// What the Phones screen shows.
@@ -237,9 +239,12 @@ pub fn default_router_address(gateway: Option<String>) -> String {
 }
 
 /// A priority the app can offer (1-10). Replacing keeps the old phone's when it
-/// fits; otherwise the lowest one no other phone on the router holds.
+/// fits. A new phone goes to the end of the list, one after the last; if there is
+/// no room there, the lowest one no other phone on the router holds.
 fn suggested_priority(phones: &[PhoneEntry], replacing: Option<&PhoneEntry>) -> u8 {
     if let Some(phone) = replacing && (1..=10).contains(&phone.priority) { return phone.priority as u8; }
+    if replacing.is_none() && let Some(next) = phones.iter().map(|p| p.priority).filter(|p| (1..=10).contains(p)).max()
+        .map(|last| last + 1).filter(|next| *next <= 10) { return next as u8; }
     let taken: std::collections::HashSet<u32> = phones.iter()
         .filter(|p| replacing.is_none_or(|r| r.interface != p.interface)).map(|p| p.priority).collect();
     (1..=10u8).find(|value| !taken.contains(&u32::from(*value))).unwrap_or(10)
@@ -642,6 +647,16 @@ async fn manage(handle: &client::Handle<HostVerifier>, path: &str, request: &Req
                 stage(progress, "updating", &format!("Saving {interface}…"));
                 let done = command(handle, &format!("sh {path}/cellbridge-provision.sh set-phone {interface} {priority} {name}"), None, progress).await?;
                 if done.code != 0 { return Err(format!("Could not save {interface}; inspect the output above")); }
+            }
+            Edit::Reorder { order } => {
+                let mut asked: Vec<&str> = order.iter().map(String::as_str).collect();
+                let mut have: Vec<&str> = phones.iter().map(|p| p.interface.as_str()).collect();
+                asked.sort_unstable();
+                have.sort_unstable();
+                if asked != have { return Err("The new order must list every phone on the router once; reload and try again".into()); }
+                stage(progress, "updating", "Saving the new order…");
+                let done = command(handle, &format!("sh {path}/cellbridge-provision.sh reorder {}", order.join(" ")), None, progress).await?;
+                if done.code != 0 { return Err("Could not save the new order; inspect the output above".into()); }
             }
             Edit::Repair { interface } => {
                 if !stale.iter().any(|s| s == interface) { return Err(format!("{interface} is not an unfinished setup; nothing was changed")); }
@@ -1084,6 +1099,19 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn reordering_sends_the_whole_new_order_once_and_refuses_a_list_that_is_not_every_phone() {
+        let o = exercise_with(true, two_phones(), no_uplink(), phones_job(Some(Edit::Reorder { order: vec!["wg1".into(), "wg0".into()] }))).await;
+        o.result.unwrap();
+        assert!(o.commands.iter().any(|c| c.ends_with("cellbridge-provision.sh reorder wg1 wg0")));
+        for bad in [vec!["wg0"], vec!["wg0", "wg0"], vec!["wg0", "wg1", "wg2"], vec![]] {
+            let order = bad.into_iter().map(String::from).collect();
+            let o = exercise_with(true, two_phones(), no_uplink(), phones_job(Some(Edit::Reorder { order }))).await;
+            assert!(o.result.unwrap_err().contains("every phone"));
+            assert!(!o.commands.iter().any(|c| c.contains(" reorder ")));
+        }
+    }
+
+    #[tokio::test]
     async fn repairing_from_the_phones_screen_removes_only_an_unfinished_slot() {
         let o = exercise_with(true, two_phones(), no_uplink(), phones_job(Some(Edit::Repair { interface: "wg2".into() }))).await;
         o.result.unwrap();
@@ -1123,6 +1151,14 @@ mod tests {
         let legacy = phone_choice(&entries(&[("wg0", 9), ("wg1", 2)]), &[]);
         assert_eq!(option(&legacy, "wg0").priorities, [1, 3, 4, 5, 6, 7, 8, 9], "a legacy priority stays selectable on its own phone");
         assert!(!option(&legacy, "new").priorities.contains(&9));
+    }
+
+    #[test]
+    fn a_new_phone_goes_to_the_end_of_the_list() {
+        let choice = phone_choice(&entries(&[("wg0", 1), ("wg1", 3)]), &[]);
+        assert_eq!(option(&choice, "new").suggested_priority, 4, "after the last, not into the gap at 2");
+        let full_top = phone_choice(&entries(&[("wg0", 1), ("wg1", 10)]), &[]);
+        assert_eq!(option(&full_top, "new").suggested_priority, 2, "no room after 10: the lowest free");
     }
 
     #[test]

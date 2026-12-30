@@ -76,7 +76,7 @@ pub enum Message {
     PhTrust(bool),
     PhEdit(String),
     PhName(String),
-    PhPriority(u8),
+    PhMove(String, i8),
     PhEditCancel,
     PhSave,
     PhRepair(String),

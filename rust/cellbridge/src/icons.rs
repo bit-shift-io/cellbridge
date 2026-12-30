@@ -20,6 +20,8 @@ pub const CONTENT_COPY: char = '\u{e190}';
 pub const NETWORK_CHECK: char = '\u{e424}';
 pub const RADIO_CHECKED: char = '\u{e503}';
 pub const RADIO_UNCHECKED: char = '\u{e504}';
+pub const ARROW_UP: char = '\u{e0a0}';
+pub const ARROW_DOWN: char = '\u{e097}';
 
 #[cfg(test)]
 mod tests {

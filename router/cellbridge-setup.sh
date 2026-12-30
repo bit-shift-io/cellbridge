@@ -83,6 +83,7 @@ PHONES_FILE=/etc/cellbridge-phones.conf
 ADD_PHONE=0
 PHONE_EXPLICIT=0
 LIST_PHONES=0
+REORDER=
 PRIORITY=
 LABEL=
 METADATA_ONLY=0
@@ -236,6 +237,10 @@ while [ $# -gt 0 ]; do
 	--register) REGISTER=1; shift ;;
 	--app-output) APP_OUTPUT=1; shift ;;
 	--list-phones) LIST_PHONES=1; shift ;;
+	--reorder)
+		[ $# -ge 2 ] || die "--reorder needs a list of phones"
+		REORDER=$2
+		shift 2 ;;
 	--replace)
 		[ $# -ge 2 ] || die "--replace needs a value"
 		REPLACE_IF=$2
@@ -417,6 +422,23 @@ elif [ -n "$(uci -q get network.wg0)" ]; then
 fi
 if [ "$LIST_PHONES" = 1 ]; then
 	if [ -n "$phones" ]; then printf '%s\n' "$phones"; else msg 'No configured phones'; fi
+	exit 0
+fi
+if [ -n "$REORDER" ]; then
+	# The list order becomes the priority: 1 for the first phone, 2 for the next.
+	[ -f "$PHONES_FILE" ] && [ -n "$phones" ] || die "there are no phones to reorder"
+	[ "$(printf '%s\n' $REORDER | sort)" = "$(printf '%s\n' "$phones" | awk '{print $1}' | sort)" ] ||
+		die "the new order must list every phone on the router exactly once"
+	_n=0
+	for _p in $REORDER; do
+		_n=$((_n + 1))
+		printf '%s\n' "$phones" | awk -v name="$_p" -v n="$_n" '$1==name {$5=n; print}'
+	done | sort -k1,1 > "$PHONES_FILE.new" || die "cannot write phone configuration"
+	CELLBRIDGE_PHONES_FILE="$PHONES_FILE.new" sh "$MONITOR_SOURCE" phones >/dev/null || { rm -f "$PHONES_FILE.new"; die "invalid proposed phone order"; }
+	chmod 600 "$PHONES_FILE.new" && mv "$PHONES_FILE.new" "$PHONES_FILE" || die "cannot publish phone configuration"
+	if [ -x "$MONITOR_INIT" ]; then "$MONITOR_INIT" stop && "$MONITOR_INIT" start || die "cannot restart monitor"; fi
+	msg 'Phone order updated:'
+	cat "$PHONES_FILE"
 	exit 0
 fi
 
