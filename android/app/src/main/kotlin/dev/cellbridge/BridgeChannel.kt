@@ -44,6 +44,15 @@ class BridgeChannel(private val activity: Activity) : MethodChannel.MethodCallHa
                 WifiAccess.request(activity)
                 result.success(null)
             }
+            "openWifiSettings" -> {
+                activity.startActivity(Intent(Settings.ACTION_WIFI_SETTINGS))
+                result.success(null)
+            }
+            "openAppSettings" -> {
+                activity.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                    android.net.Uri.fromParts("package", activity.packageName, null)))
+                result.success(null)
+            }
             "batterySettings" -> {
                 activity.startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
                 result.success(null)

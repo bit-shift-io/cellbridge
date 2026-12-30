@@ -38,6 +38,19 @@ void main() {
         .setMockMethodCallHandler(channel, null),
   );
 
+  test('settings shortcuts and the permission check use the platform channel', () async {
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(channel, (call) async {
+          calls.add(call.method);
+          return call.method == 'wifiPermissionStatus' ? 'ready' : null;
+        });
+    final api = AndroidBridgeApi(channel: channel);
+    await api.openWifiSettings();
+    await api.openAppSettings();
+    expect(await api.wifiPermissionStatus(), 'ready');
+    expect(calls, ['openWifiSettings', 'openAppSettings', 'wifiPermissionStatus']);
+  });
+
   testWidgets(
     'idle dashboard observes headless service startup without Connect',
     (tester) async {

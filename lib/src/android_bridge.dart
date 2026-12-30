@@ -90,6 +90,12 @@ class AndroidBridgeApi extends ChangeNotifier
       'No response';
   Future<void> batterySettings() =>
       channel.invokeMethod<void>('batterySettings');
+  Future<void> openWifiSettings() => channel.invokeMethod<void>('openWifiSettings');
+  Future<void> openAppSettings() => channel.invokeMethod<void>('openAppSettings');
+
+  /// `ready` when home Wi-Fi names can be read; otherwise what is missing.
+  Future<String> wifiPermissionStatus() async =>
+      await channel.invokeMethod<String>('wifiPermissionStatus') ?? 'unknown';
   Future<void> requestWifiPermissions() =>
       channel.invokeMethod<void>('requestWifiPermissions');
 
