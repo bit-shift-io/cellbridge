@@ -11,6 +11,7 @@ mod keys;
 pub mod native;
 pub mod package_proxy;
 mod perf;
+pub mod settings;
 pub mod provisioning;
 mod stats;
 mod tcp;
